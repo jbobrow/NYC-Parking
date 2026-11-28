@@ -124,18 +124,6 @@ struct ContentView: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 } else {
                     VStack(spacing: 8) {
-                        if showDrivePrompt {
-                            DrivePrompt(onAccept: {
-                                showDrivePrompt = false
-                                toggleDriving()
-                            }, onDismiss: snoozeDrivePrompt)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                            .task {
-                                // Treat an ignored prompt like "Not now".
-                                try? await Task.sleep(for: .seconds(30))
-                                if showDrivePrompt { snoozeDrivePrompt() }
-                            }
-                        }
                         if isOutsideCoverage && !isStagingScreenshot {
                             CoverageBanner(onShowNYC: isMapOnNYC ? nil : {
                                 mapController.setRegion(MapController.cityRegion)
@@ -149,11 +137,21 @@ struct ContentView: View {
                                reparkLeadMinutes: reparkLeadMinutes,
                                onMoveTap: { shownCar = CarSheetItem(id: $0) },
                                onHolidayTap: { showHolidaySheet = true })
+                        if showDrivePrompt {
+                            DrivePrompt(onAccept: {
+                                showDrivePrompt = false
+                                toggleDriving()
+                            }, onDismiss: snoozeDrivePrompt)
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .top).combined(with: .scale(scale: 0.85, anchor: .top))
+                                    .combined(with: .opacity),
+                                removal: .opacity.combined(with: .move(edge: .top))))
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, windowSafeAreaTop + 10)
                     .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.3), value: showDrivePrompt)
+                    .animation(.spring(duration: 0.45, bounce: 0.35), value: showDrivePrompt)
                     .animation(.easeInOut(duration: 0.3), value: isOutsideCoverage)
                 }
             }
@@ -557,6 +555,8 @@ struct ContentView: View {
         selectedSegment = scene.selectedSegmentID.flatMap { id in segments.first { $0.id == id } }
         showHolidaySheet = scene.showsHolidays
         if scene.startsDriving && !isDrivingMode { toggleDriving() }
+        // `-showsDrivePrompt YES` at launch, for any scene.
+        if UserDefaults.standard.bool(forKey: "showsDrivePrompt") && !isDrivingMode { showDrivePrompt = true }
     }
     #endif
 
