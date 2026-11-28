@@ -737,14 +737,15 @@ private struct DayPills: View {
 
 struct GlassRoundedBackground: ViewModifier {
     var enabled = true
+    var cornerRadius: CGFloat = 18
 
     func body(content: Content) -> some View {
         if !enabled {
             content
         } else if #available(iOS 26, *) {
-            content.glassEffect(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            content.glassEffect(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         } else {
-            content.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            content.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
     }
 }
@@ -883,37 +884,114 @@ final class DriveDetector: ObservableObject {
 }
 
 /// "Driving? Switch to drive mode" — a banner rather than an alert, so it never
-/// blocks the map while you're on the road.
+/// blocks the map while you're on the road, but loud enough to catch at a glance:
+/// dark glass, a pulsing wheel, a haptic tap, and big targets for a mounted phone.
+/// Drive mode is the default: the Drive mode button fills up as a countdown and
+/// starts it when full, unless you tap "Not now".
 struct DrivePrompt: View {
+    /// How long until drive mode starts on its own.
+    var countdown: Duration = .seconds(10)
     let onAccept: () -> Void
     let onDismiss: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
+    @State private var pulsing = false
+    @State private var progress: CGFloat = 0
+
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "steeringwheel")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.blue)
-            Text("Driving?")
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-            Spacer(minLength: 4)
-            Button("Not now", action: onDismiss)
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
-                .padding(.horizontal, 6)
-            Button(action: onAccept) {
-                Text("Drive mode")
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 40)
-                    .background(Color.blue, in: Capsule())
+        VStack(spacing: 14) {
+            HStack(spacing: 14) {
+                wheel
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Driving?")
+                        .font(.system(size: 26, weight: .heavy, design: .rounded))
+                    Text("See the rules on both sides of the street")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+                .foregroundStyle(.white)
+                Spacer(minLength: 0)
             }
+
+            HStack(spacing: 10) {
+                Button(action: onDismiss) {
+                    Text("Not now")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+                .frame(maxWidth: 120)
+                Button(action: onAccept) { driveButtonLabel }
+            }
+            .buttonStyle(.plain)
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
-        .modifier(GlassRoundedBackground())
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 16)
+        .modifier(GlassRoundedBackground(cornerRadius: 26))
+        .environment(\.colorScheme, .dark)
+        .sensoryFeedback(.warning, trigger: appeared)
+        .accessibilityElement(children: .contain)
+        .onAppear {
+            appeared = true
+            if !reduceMotion { pulsing = true }
+            withAnimation(.linear(duration: seconds)) { progress = 1 }
+            AccessibilityNotification.Announcement("Driving? Drive mode starts in \(Int(seconds)) seconds.").post()
+        }
+        .task {
+            // Cancelled if the prompt goes away first ("Not now", or you stop driving).
+            guard (try? await Task.sleep(for: countdown)) != nil else { return }
+            onAccept()
+        }
+    }
+
+    /// The steering wheel, with a ring pulsing out from it.
+    private var wheel: some View {
+        ZStack {
+            Circle()
+                .stroke(.white.opacity(pulsing ? 0 : 0.7), lineWidth: 3)
+                .scaleEffect(pulsing ? 1.45 : 1)
+                .animation(pulsing ? .easeOut(duration: 1.3).repeatForever(autoreverses: false) : .default,
+                           value: pulsing)
+            Circle().fill(.white)
+            Image(systemName: "steeringwheel")
+                .font(.system(size: 30, weight: .bold))
+                .foregroundStyle(.black)
+                .symbolEffect(.wiggle, options: .repeat(.periodic(delay: 1.5)), isActive: !reduceMotion)
+        }
+        .frame(width: 58, height: 58)
+        .accessibilityHidden(true)
+    }
+
+    private var seconds: Double {
+        Double(countdown.components.seconds) + Double(countdown.components.attoseconds) / 1e18
+    }
+
+    /// White fills the button from left to right as the countdown runs; the
+    /// label flips from white to black where the fill has reached.
+    private var driveButtonLabel: some View {
+        let label = Label("Drive mode", systemImage: "steeringwheel")
+            .font(.system(size: 19, weight: .heavy, design: .rounded))
+            .frame(maxWidth: .infinity, minHeight: 54)
+        return ZStack {
+            label
+                .foregroundStyle(.white)
+                .background(.white.opacity(0.12))
+            label
+                .foregroundStyle(.black)
+                .background(.white)
+                .mask(alignment: .leading) {
+                    GeometryReader { geo in
+                        Rectangle().frame(width: geo.size.width * progress)
+                    }
+                }
+        }
+        .clipShape(Capsule())
+        .overlay { Capsule().strokeBorder(.white, lineWidth: 2) }
     }
 }
 
