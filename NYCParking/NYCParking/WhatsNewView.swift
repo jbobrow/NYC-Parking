@@ -20,6 +20,14 @@ struct WhatsNew: Identifiable {
     /// Every version with something to show. A version without an entry
     /// shows nothing.
     static let releases: [WhatsNew] = [
+        WhatsNew(version: "1.7.1", items: [
+            Item(icon: "steeringwheel", title: "Hard to miss when you drive",
+                 detail: "When in the app and on the road, a new card asks if you'd like to enter driving mode. A little haptic feedback is a friendly nudge as well."),
+            Item(icon: "timer", title: "Drive mode starts on its own",
+                 detail: "The Drive mode button defaults to start after 10 seconds. It shows the rules on both sides of the street without you needing to touch the screen. Tap \"not now\" or end driving mode to return to bird's eye view."),
+            Item(icon: "calendar.badge.checkmark", title: "2027 holidays at the ready",
+                 detail: "Next year's alternate side parking holidays from NYC DOT are in, so you'll know when street cleaning is off and when meters are free."),
+        ]),
         WhatsNew(version: "1.7", items: [
             Item(icon: "box.truck", title: "Truck loading zones",
                  detail: "Curbs kept for trucks loading are on the map with their hours, drawn where their signs say."),
