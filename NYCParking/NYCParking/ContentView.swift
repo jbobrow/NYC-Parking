@@ -20,6 +20,10 @@ struct ContentView: View {
     @State private var driveMatch: DriveMatch?
     @State private var isDriveFollowing = true
     @State private var showDrivePrompt = false
+    /// When this drive started, and whether it showed the rules for a street:
+    /// a real drive counts as a good moment for the review prompt.
+    @State private var driveStartedAt: Date?
+    @State private var driveShowedStreet = false
     /// The map's center is where the data reaches.
     @State private var isMapOnNYC = true
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
@@ -87,7 +91,10 @@ struct ContentView: View {
                 countdown: dataService.countdown,
                 dayParking: dataService.dayParking,
                 driveLocation: isDrivingMode ? locationManager.location : nil,
-                onDriveMatch: { driveMatch = $0 },
+                onDriveMatch: { match in
+                    driveMatch = match
+                    if match != nil { driveShowedStreet = true }
+                },
                 onDriveFollowChange: { isDriveFollowing = $0 },
                 onCameraChange: { camera in
                     if camera.heading != mapHeading { mapHeading = camera.heading }
@@ -520,8 +527,19 @@ struct ContentView: View {
                 showDrivePrompt = false
                 ReviewPrompter.shared.cancelPendingRequest()
                 locationManager.startNavigationMode()
+                driveStartedAt = Date()
+                driveShowedStreet = false
             } else {
                 locationManager.stopNavigationMode()
+                // You turned it off, so don't offer it again (and start it on its
+                // own) while you're still on the road.
+                drivePromptSnoozedUntil = Date().addingTimeInterval(30 * 60)
+                // Only once it showed you a street, and not a quick on-and-off.
+                if driveShowedStreet, let start = driveStartedAt, Date().timeIntervalSince(start) >= 60 {
+                    ReviewPrompter.shared.recordSignificantEvent()
+                }
+                driveStartedAt = nil
+                driveShowedStreet = false
             }
         }
         } // ZStack
