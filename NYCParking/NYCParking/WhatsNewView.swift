@@ -20,6 +20,10 @@ struct WhatsNew: Identifiable {
     /// Every version with something to show. A version without an entry
     /// shows nothing.
     static let releases: [WhatsNew] = [
+        WhatsNew(version: "1.7.2", items: [
+            Item(icon: "flame", title: "Fire hydrants",
+                 detail: "Zoom in to see the 15 feet on either side of every hydrant in red, where you can't park. Shown in Long-term parking and Day parking."),
+        ]),
         WhatsNew(version: "1.7.1", items: [
             Item(icon: "steeringwheel", title: "Hard to miss when you drive",
                  detail: "When in the app and on the road, a new card asks if you'd like to enter driving mode. A little haptic feedback is a friendly nudge as well."),
