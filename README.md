@@ -19,6 +19,7 @@ NYC alternate-side parking rules are notoriously hard to remember — different 
   - Far out: a run of day-colored dots on each block face
   - Mid: day-colored stripes down each curb, with day-name pills (Mon, Tue, Wed…) lying along the street
   - Close in: pills + restriction time (e.g. 8 AM–11 AM)
+- **Fire hydrants** — zoomed in close, the countdown and day parking views show the 15 feet either side of each hydrant in red, with the other no-standing zones. They're for the eye only: the rule isn't counted in a block's countdown, its day parking or its sheet
 - **Day parking** — for a stay of a few hours (now, or a time picked to plan a trip into the city; 2 hours to start, − / + to change), every block is colored by whether a car can stay the whole time: free (green), paid (meter blue), commercial-only (orange) or no parking (red). Anything that means moving — street cleaning, no standing or stopping, commercial hours, or a stay longer than the meter's limit ("2 HR MAX") — outranks the meter. Pills give the meter's rate and limit ("$2.50 · 2 HR"), or what's in the way and when; meters are off on Sundays and the holidays DOT suspends them
 - **Pay with ParkNYC** — a metered block's sheet shows its limit, hours, rate and six-digit ParkNYC zone, and hands off to ParkNYC with the zone copied
 - **Long-term parking** — recolors every block by how soon a car parked there now would have to move, or pay the meter: red 0–1 days, yellow 2–6, green 7+. Counts street cleaning, rush-hour / school / overnight no-standing and no-stopping rules, and meter hours, each skipping the holidays it's suspended on. Metered curbs are drawn in meter blue, with the countdown on their pills ("P · 1 DAY")
@@ -42,6 +43,8 @@ The app checks for holiday calendars on launch and when it comes back to the for
 
 No-standing and no-stopping signs limited to set hours (rush hour, school days, overnight) are parsed and snapped the same way. "Anytime" signs, bus stops and fire zones mark a stretch of curb whose reach isn't in the data, so they're left to the posted signs. A rule signed only once on a longer block is flagged as covering part of it, shown on the block's sheet but not counted on the map. School days are read as Monday to Friday, since there's no school calendar to narrow them.
 
+Hydrants come from [DEP's citywide hydrants](https://data.cityofnewyork.us/d/5bgh-vtsn), built by `scripts/build_hydrants.py` into `hydrants.bin`: just coordinates. After the block faces load, the app gives each hydrant to the curb of the nearest block face (within 6 m) and keeps 30 feet of it clear, so they don't hold up the launch.
+
 ## Architecture
 
 | File | Role |
@@ -50,6 +53,7 @@ No-standing and no-stopping signs limited to set hours (rush hour, school days, 
 | `ParkingDatabase` | Read-only SQLite wrapper for the bundled `segments.db` |
 | `ParkingSegment` | One block face: street, cross streets, bearing, rules, curb polyline; `SegmentIndex` grid for spatial queries |
 | `ParkingMapView` | `MKMapView` wrapper: vector stripe/dot overlays, rotating pill annotations with overlap culling, tap hit-testing, draggable parked car |
+| `Hydrants` | The bundled hydrants, each matched to its block's curb as a 30-foot zone |
 | `ParkingLabel` | SwiftUI pill design, rendered once per unique label into a cached image |
 | `MoveCountdown` | Days-until-move per block (holiday-aware) and the countdown color buckets |
 | `CurbRules` | Day windows, no-standing / no-stopping rules, and the move-or-pay windows countdowns and reminders run on |
@@ -66,6 +70,12 @@ python3 scripts/build_segments.py
 ```
 
 Downloads the sign and centerline datasets (cached in `.data_cache/`), snaps signs to block faces, and writes `NYCParking/NYCParking/segments.db`. Rebuild the app afterwards to bundle the new data.
+
+```bash
+python3 scripts/build_hydrants.py
+```
+
+Downloads the hydrant locations (cached the same way) and writes `NYCParking/NYCParking/hydrants.bin`.
 
 ```bash
 python3 scripts/build_web_data.py

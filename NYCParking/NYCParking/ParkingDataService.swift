@@ -5,6 +5,9 @@ import UIKit
 final class ParkingDataService: ObservableObject {
     /// All block faces, indexed. Nil until the bundled database has loaded.
     @Published private(set) var index: SegmentIndex?
+    /// The curb each fire hydrant keeps clear, for the map up close. Matched
+    /// to the block faces after they load, so they never hold up the launch.
+    @Published private(set) var hydrants: HydrantZones?
     /// When NYC last updated the sign and meter data bundled in the app.
     @Published private(set) var sourceDates = DataSourceDates()
 
@@ -24,6 +27,8 @@ final class ParkingDataService: ObservableObject {
             self.index = index
             self.sourceDates = dates
             print("ParkingDataService: loaded \(index?.segments.count ?? 0) block faces")
+            guard let index else { return }
+            hydrants = await Task.detached(priority: .utility) { HydrantZones.bundled(for: index) }.value
         }
     }
 
