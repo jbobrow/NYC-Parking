@@ -21,7 +21,7 @@ struct WhatsNew: Identifiable {
     /// shows nothing.
     static let releases: [WhatsNew] = [
         WhatsNew(version: "1.7.2", items: [
-            Item(icon: "flame", title: "Fire hydrants",
+            Item(icon: "spigot", title: "Fire hydrants",
                  detail: "Zoom in to see the 15 feet on either side of every hydrant in red, where you can't park. Shown in Long-term parking and Day parking."),
         ]),
         WhatsNew(version: "1.7.1", items: [
