@@ -78,6 +78,12 @@ python3 scripts/build_hydrants.py
 Downloads the hydrant locations (cached the same way) and writes `NYCParking/NYCParking/hydrants.bin`.
 
 ```bash
+swift scripts/draw_hydrant_symbol.swift --preview /tmp/hydrant.png
+```
+
+Draws the app's fire hydrant symbol (SF Symbols has none) into `Assets.xcassets/hydrant.symbolset`, as a template Xcode can blend across weights. `--preview` shows it beside Apple's symbols.
+
+```bash
 python3 scripts/build_web_data.py
 ```
 
