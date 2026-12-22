@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// What a version brings, shown once over the whole app to people who
 /// updated to it. Most updates arrive on their own, so this is the only way
@@ -10,6 +11,12 @@ struct WhatsNew: Identifiable {
         let detail: String
 
         var id: String { title }
+
+        /// `icon` from SF Symbols, or from the app's own symbols (the asset
+        /// catalog) where SF Symbols has none, like the hydrant.
+        var image: Image {
+            UIImage(systemName: icon) != nil ? Image(systemName: icon) : Image(icon)
+        }
     }
 
     let version: String
@@ -20,6 +27,10 @@ struct WhatsNew: Identifiable {
     /// Every version with something to show. A version without an entry
     /// shows nothing.
     static let releases: [WhatsNew] = [
+        WhatsNew(version: "1.7.2", items: [
+            Item(icon: "hydrant", title: "Fire hydrants",
+                 detail: "Zoom in to see the 15 feet on either side of every hydrant in red, where you can't park. Shown in Long-term parking and Day parking."),
+        ]),
         WhatsNew(version: "1.7.1", items: [
             Item(icon: "steeringwheel", title: "Hard to miss when you drive",
                  detail: "When in the app and on the road, a new card asks if you'd like to enter driving mode. A little haptic feedback is a friendly nudge as well."),
@@ -128,7 +139,7 @@ struct WhatsNewView: View {
 
     private func row(_ item: WhatsNew.Item) -> some View {
         HStack(alignment: .top, spacing: 16) {
-            Image(systemName: item.icon)
+            item.image
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(Color.blue)
                 .frame(width: 34)

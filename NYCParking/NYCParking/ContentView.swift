@@ -84,6 +84,7 @@ struct ContentView: View {
             ParkingMapView(
                 controller: mapController,
                 index: dataService.index,
+                hydrants: dataService.hydrants,
                 parkedCars: garage.parkedCars,
                 showsCarNames: garage.hasSeveralCars,
                 isDrivingMode: isDrivingMode,

@@ -81,12 +81,16 @@ final class MapController {
 ///  - **Day parking** — one solid line per block, colored by whether a car can
 ///    stay the planned stay free, paid, or not at all.
 ///
+/// Up close, the countdown and day parking views also show the curb each fire
+/// hydrant keeps clear (`HydrantZones`), with the other anytime zones.
+///
 /// When zoomed in, a pill sits on each block. Pills are native annotation views
 /// whose rotation we update as the map rotates, with overlapping pills hidden
 /// (the stripe still carries the information).
 struct ParkingMapView: UIViewRepresentable {
     let controller: MapController
     let index: SegmentIndex?
+    let hydrants: HydrantZones?
     /// The parked cars, each drawn where it's parked.
     let parkedCars: [Car]
     /// Several cars: each pin is labeled with its car's name.
@@ -128,8 +132,8 @@ struct ParkingMapView: UIViewRepresentable {
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.update(index: index, parkedCars: parkedCars, showsCarNames: showsCarNames,
-                                   isDriving: isDrivingMode,
+        context.coordinator.update(index: index, hydrants: hydrants, parkedCars: parkedCars,
+                                   showsCarNames: showsCarNames, isDriving: isDrivingMode,
                                    displayMode: displayMode, countdown: countdown,
                                    dayParking: dayParking)
         if let driveLocation { context.coordinator.drive.ingest(driveLocation) }
@@ -168,6 +172,8 @@ extension ParkingMapView {
         private var buildTasks: [String: Task<Void, Never>] = [:]
         private let stripeRenderers = NSHashTable<MKMultiPolylineRenderer>.weakObjects()
         private var stripeWidth: CGFloat = 3
+
+        private var hydrants: HydrantZones?
 
         private var labelStyle: LabelStyle?
         private var labelAnnotations: [String: SegmentAnnotation] = [:]
@@ -212,7 +218,8 @@ extension ParkingMapView {
 
         // MARK: State from SwiftUI
 
-        func update(index: SegmentIndex?, parkedCars: [Car], showsCarNames: Bool, isDriving: Bool,
+        func update(index: SegmentIndex?, hydrants: HydrantZones?, parkedCars: [Car],
+                    showsCarNames: Bool, isDriving: Bool,
                     displayMode: MapDisplayMode, countdown: CountdownSnapshot?,
                     dayParking: DayParkingSnapshot?) {
             var marksChanged = false
@@ -235,6 +242,15 @@ extension ParkingMapView {
             if dayParking !== self.dayParking {
                 self.dayParking = dayParking
                 dayParkingOverlays = nil
+                buildTasks["dayParking"]?.cancel()
+                marksChanged = true
+            }
+            if hydrants !== self.hydrants {
+                // They arrive after the blocks: redraw the views that show them.
+                self.hydrants = hydrants
+                countdownOverlays = nil
+                dayParkingOverlays = nil
+                buildTasks["countdown"]?.cancel()
                 buildTasks["dayParking"]?.cancel()
                 marksChanged = true
             }
@@ -399,15 +415,17 @@ extension ParkingMapView {
                 // Wait for real countdowns rather than drawing every block as
                 // "7+ days" and then redrawing the whole city moments later.
                 guard let entries = countdown?.entries else { return }
+                let hydrants = self.hydrants
                 build("countdown", layer: layer) {
-                    StripeBuilder.countdownOverlays(for: segments, entries: entries)
+                    StripeBuilder.countdownOverlays(for: segments, entries: entries, hydrants: hydrants)
                 } store: { self.countdownOverlays = $0 }
 
             case .dayParking:
                 if let overlays = dayParkingOverlays { show(overlays); return }
                 guard let entries = dayParking?.entries else { return }
+                let hydrants = self.hydrants
                 build("dayParking", layer: layer) {
-                    StripeBuilder.dayParkingOverlays(for: segments, entries: entries)
+                    StripeBuilder.dayParkingOverlays(for: segments, entries: entries, hydrants: hydrants)
                 } store: { self.dayParkingOverlays = $0 }
 
             case .dots(let bucket):
@@ -772,7 +790,8 @@ enum StripeBuilder {
     /// long-term parking stands out where lines overlap at far zoom. Metered curbs are drawn in
     /// meter blue underneath, as everywhere in the app; their pills carry the countdown.
     static func countdownOverlays(for segments: [ParkingSegment],
-                                  entries: [String: MoveCountdown]) -> [StripeOverlay] {
+                                  entries: [String: MoveCountdown],
+                                  hydrants: HydrantZones?) -> [StripeOverlay] {
         struct Key: Hashable { let row: Int; let col: Int; let urgency: MoveUrgency?; }
         var groups: [Key: [MKPolyline]] = [:]
         for seg in segments where !seg.moveWindows.isEmpty && seg.curve.count >= 2 {
@@ -789,7 +808,9 @@ enum StripeBuilder {
                 overlay.color = key.urgency?.uiColor ?? meteredCurbColor
                 return overlay
             }
-        return blocks + zoneOverlays(for: segments) { key in
+        // A hydrant's curb is no standing anytime: in effect now, so today.
+        return blocks + zoneOverlays(for: segments, hydrants: hydrants,
+                                     hydrantColor: MoveUrgency(days: 0).uiColor) { key in
             entries[key].map { $0.kind.isMeter ? meteredCurbColor : $0.urgency.uiColor }
         }
     }
@@ -799,18 +820,29 @@ enum StripeBuilder {
     static let closeUpMetersPerPoint = 0.6
 
     /// Short zones over their blocks, each colored as a curb of its own
-    /// (`color` by its `CurbZone.key`; nil leaves it out). Anytime zones are
-    /// close-up only, and drawn first so a timed zone shows over one.
-    private static func zoneOverlays(for segments: [ParkingSegment],
+    /// (`color` by its `CurbZone.key`; nil leaves it out), and the curb each
+    /// hydrant keeps clear, in `hydrantColor`. Anytime zones (hydrants among
+    /// them) are close-up only, and drawn first so a timed zone shows over one.
+    private static func zoneOverlays(for segments: [ParkingSegment], hydrants: HydrantZones?,
+                                     hydrantColor: UIColor,
                                      color: (String) -> UIColor?) -> [StripeOverlay] {
-        struct Key: Hashable { let color: UIColor; let isAnytime: Bool }
+        struct Key: Hashable { let row: Int; let col: Int; let color: UIColor; let isAnytime: Bool }
+        func key(_ curve: [CLLocationCoordinate2D], _ color: UIColor, _ isAnytime: Bool) -> Key {
+            Key(row: Int((curve[0].latitude / chunkDegrees).rounded(.down)),
+                col: Int((curve[0].longitude / chunkDegrees).rounded(.down)),
+                color: color, isAnytime: isAnytime)
+        }
         var groups: [Key: [MKPolyline]] = [:]
         for seg in segments {
             for (i, zone) in seg.zones.enumerated() where zone.curve.count >= 2 {
                 guard let c = color(CurbZone.key(seg.id, i)) else { continue }
-                groups[Key(color: c, isAnytime: zone.restriction.isAnytime), default: []]
+                groups[key(zone.curve, c, zone.restriction.isAnytime), default: []]
                     .append(MKPolyline(coordinates: zone.curve, count: zone.curve.count))
             }
+        }
+        for curve in hydrants?.curves ?? [] where curve.count >= 2 {
+            groups[key(curve, hydrantColor, true), default: []]
+                .append(MKPolyline(coordinates: curve, count: curve.count))
         }
         return groups.sorted { $0.key.isAnytime && !$1.key.isAnytime }.map { key, lines in
             let overlay = StripeOverlay(lines)
@@ -827,7 +859,8 @@ enum StripeBuilder {
     /// planned stay free, has to pay, or can't stay. No-parking curbs are drawn
     /// last, on top.
     static func dayParkingOverlays(for segments: [ParkingSegment],
-                                   entries: [String: DayParkingVerdict]) -> [StripeOverlay] {
+                                   entries: [String: DayParkingVerdict],
+                                   hydrants: HydrantZones?) -> [StripeOverlay] {
         struct Key: Hashable { let row: Int; let col: Int; let kind: MeterState.Kind }
         var groups: [Key: [MKPolyline]] = [:]
         for seg in segments where seg.curve.count >= 2 {
@@ -844,7 +877,8 @@ enum StripeBuilder {
                 overlay.color = key.kind.uiColor
                 return overlay
             }
-        return blocks + zoneOverlays(for: segments) { entries[$0]?.kind.uiColor }
+        return blocks + zoneOverlays(for: segments, hydrants: hydrants,
+                                     hydrantColor: MeterState.Kind.noParking.uiColor) { entries[$0]?.kind.uiColor }
     }
 
     static func overlays(for segments: [ParkingSegment]) -> [StripeOverlay] {
