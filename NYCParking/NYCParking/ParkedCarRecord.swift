@@ -93,7 +93,8 @@ struct ParkedCarRecord: Codable, Equatable {
     let halfBlockLengthMeters: Double
     var offsetMeters: Double
     let restrictionRules: [StoredRule]
-    /// Every time the curb's rules say move or pay. Missing in records saved
+    /// Every time the rules say move or pay, at the car's own spot on the
+    /// curb when that's known (`CurbSpot`). Missing in records saved
     /// before standing rules and meters were tracked (cleaning only, then).
     let moveWindows: [CurbWindow]?
     /// Asked when parking at a curb with commercial-only hours: commercial
@@ -106,10 +107,17 @@ struct ParkedCarRecord: Codable, Equatable {
     let fromStreet: String
     let toStreet: String
     let side: String
+    /// The block's curb line, latitudes and longitudes in turn, so the pin
+    /// follows a curved street. Missing in records saved before 1.8, which
+    /// run straight along `streetBearing`.
+    let curve: [Double]?
 
-    init(segment: ParkingSegment, offsetMeters: Double, isCommercialVehicle: Bool? = nil) {
+    /// - Parameter moveWindows: in place of the whole block's, when the car's
+    ///   spot is known (`CurbSpot.moveWindows`).
+    init(segment: ParkingSegment, offsetMeters: Double, moveWindows: [CurbWindow]? = nil,
+         isCommercialVehicle: Bool? = nil, parkedAt: Date? = AppClock.now) {
         self.isCommercialVehicle   = isCommercialVehicle
-        self.parkedAt              = AppClock.now
+        self.parkedAt              = parkedAt
         self.segmentID             = segment.id
         self.coordinateLatitude    = segment.coordinate.latitude
         self.coordinateLongitude   = segment.coordinate.longitude
@@ -121,11 +129,12 @@ struct ParkedCarRecord: Codable, Equatable {
         self.restrictionRules      = segment.rules.map {
             StoredRule(days: $0.days.map(\.rawValue), startTime: $0.startTime, endTime: $0.endTime)
         }
-        self.moveWindows           = segment.moveWindows
+        self.moveWindows           = moveWindows ?? segment.moveWindows
         self.street                = segment.street
         self.fromStreet            = segment.fromStreet
         self.toStreet              = segment.toStreet
         self.side                  = segment.side
+        self.curve                 = segment.curve.flatMap { [$0.latitude, $0.longitude] }
     }
 
     // MARK: - Position along the block
@@ -133,7 +142,15 @@ struct ParkedCarRecord: Codable, Equatable {
     /// The car's position: `offsetMeters` from the block midpoint along the street.
     var carCoordinate: CLLocationCoordinate2D { coordinate(atOffset: offsetMeters) }
 
+    private var curbLine: CurbLine? {
+        guard let curve, curve.count >= 4 else { return nil }
+        return CurbLine(stride(from: 0, to: curve.count - 1, by: 2).map {
+            CLLocationCoordinate2D(latitude: curve[$0], longitude: curve[$0 + 1])
+        })
+    }
+
     func coordinate(atOffset offset: Double) -> CLLocationCoordinate2D {
+        if let line = curbLine { return line.coordinate(at: line.length / 2 + offset) }
         let bearing = (streetBearing ?? 0) * .pi / 180
         let mPerDegLat = 111_320.0
         let mPerDegLon = mPerDegLat * cos(coordinateLatitude * .pi / 180)
@@ -146,6 +163,7 @@ struct ParkedCarRecord: Codable, Equatable {
     /// Signed distance (meters) of `coordinate` along the street from the block
     /// midpoint — the inverse of `coordinate(atOffset:)`, used while dragging.
     func offset(of coordinate: CLLocationCoordinate2D) -> Double {
+        if let line = curbLine { return line.nearest(to: coordinate).along - line.length / 2 }
         let bearing = (streetBearing ?? 0) * .pi / 180
         let mPerDegLat = 111_320.0
         let mPerDegLon = mPerDegLat * cos(coordinateLatitude * .pi / 180)
@@ -158,11 +176,13 @@ struct ParkedCarRecord: Codable, Equatable {
 
     /// The next time after `now` the car has to move (or the meter be paid),
     /// skipping days each rule is suspended. A rule already in effect doesn't
-    /// count: the car is assumed fine until the next one starts.
+    /// count: the car is assumed fine until the next one starts. One that runs
+    /// anytime (a hydrant's) never starts, so it's never the next.
     func nextMove(after now: Date, holidays: [NamedHoliday],
                   calendar cal: Calendar = .newYork) -> MoveDeadline? {
         let calendar = CountdownCalendar(now: now, calendar: cal, holidays: holidays, dayCount: 14)
-        let rule = MoveCountdown.next(for: windows.filter { $0.limitMinutes == nil }, in: calendar,
+        let rule = MoveCountdown.next(for: windows.filter { $0.limitMinutes == nil && !($0.window.isAnytime && $0.season == nil) },
+                                      in: calendar,
                                       upcomingOnly: true).flatMap { next -> MoveDeadline? in
             guard let day = cal.date(byAdding: .day, value: next.days, to: cal.startOfDay(for: now)),
                   let date = cal.date(bySettingHour: next.startMinutes / 60, minute: next.startMinutes % 60,

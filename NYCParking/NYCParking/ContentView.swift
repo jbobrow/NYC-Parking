@@ -24,6 +24,10 @@ struct ContentView: View {
     /// a real drive counts as a good moment for the review prompt.
     @State private var driveStartedAt: Date?
     @State private var driveShowedStreet = false
+    /// A drive just ended by a curb: "Park here?"
+    @State private var parkPrompt: ParkPrompt?
+    /// When that was last asked, so it's once for each time the car stops.
+    @State private var parkAskedAt: Date?
     /// The map's center is where the data reaches.
     @State private var isMapOnNYC = true
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
@@ -92,6 +96,7 @@ struct ContentView: View {
                 countdown: dataService.countdown,
                 dayParking: dataService.dayParking,
                 driveLocation: isDrivingMode ? locationManager.location : nil,
+                driveCalendar: { [holidays = holidayService.holidays] in CountdownCalendar(holidays: holidays) },
                 onDriveMatch: { match in
                     driveMatch = match
                     if match != nil { driveShowedStreet = true }
@@ -117,7 +122,7 @@ struct ContentView: View {
                 onLabelsVisibleChange: { labelsVisible = $0 },
                 onSelectSegment: { selectedSegment = $0 },
                 onCarTap: { shownCar = CarSheetItem(id: $0) },
-                onCarMoved: { id, offset in garage.update(id) { $0.parked?.offsetMeters = offset } }
+                onCarMoved: moveCar
             )
             .ignoresSafeArea()
             .clipShape(RoundedRectangle(cornerRadius: screenCornerRadius, style: .continuous))
@@ -339,30 +344,16 @@ struct ContentView: View {
                 .presentationDragIndicator(.hidden)
         }
         .sheet(item: $selectedSegment, onDismiss: requestReviewAfterParking) { segment in
-            ParkingDetailSheet(
-                segment: segment,
-                holidays: holidayService.holidays,
-                sourceDates: dataService.sourceDates,
-                cars: garage.cars,
-                dayParkingTrip: displayMode == .dayParking ? dayParkingTrip.wrappedValue : nil,
-                onPark: { carID, isCommercialVehicle in
-                    park(carID: carID, at: segment, isCommercialVehicle: isCommercialVehicle)
-                },
-                onUnpark: unpark,
-                onAddCar: { name, firstCarName in
-                    // The second car names the first too, and its reminders now say which.
-                    if garage.cars.count == 1, let first = garage.cars.first {
-                        garage.rename(first.id, to: firstCarName)
-                    }
-                    let id = garage.add(named: name).id
-                    rescheduleAllNotifications()
-                    return id
-                }
-            )
-                .presentationCornerRadius(22)
-                .presentationBackground(.regularMaterial)
-                .presentationDragIndicator(.hidden)
+            detailSheet(for: segment, spot: spot(on: segment))
         }
+        .sheet(item: $parkPrompt, onDismiss: requestReviewAfterParking) { prompt in
+            // Its side can change while it's up.
+            let current = parkPrompt ?? prompt
+            detailSheet(for: current.spot.segment, spot: current.spot,
+                        prompt: Binding(get: { parkPrompt ?? prompt },
+                                        set: { if parkPrompt != nil { parkPrompt = $0 } }))
+        }
+        .onChange(of: selectedSegment != nil) { _, choosing in locationManager.isPrecise = choosing }
         .onAppear {
             if let top = Self.currentWindowSafeAreaTop() { windowSafeAreaTop = top }
             // 1.5's Meters view, and its "day parking" countdown colors, are
@@ -515,6 +506,17 @@ struct ContentView: View {
         .fullScreenCover(item: $whatsNew) { whatsNew in
             WhatsNewView(whatsNew: whatsNew) { self.whatsNew = nil }
         }
+        // Still in drive mode when the car's parked: ask from there.
+        .onChange(of: driveDetector.hasParked) { _, parked in
+            if parked, isDrivingMode { askToParkAfterDriving() }
+        }
+        .task(id: isDrivingMode) {
+            // Fixes can stop coming once the car does.
+            while isDrivingMode, !Task.isCancelled {
+                driveDetector.evaluate()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         .onChange(of: driveDetector.isLikelyDriving) { _, driving in
             if driving { ReviewPrompter.shared.cancelPendingRequest() }
             if driving, !isDrivingMode, !isOutsideCoverage, Date() >= drivePromptSnoozedUntil {
@@ -611,7 +613,7 @@ struct ContentView: View {
             }
             isFollowingUser = true
             mapController.setRegion(center: loc.coordinate, meters: 600)
-        } else if isFollowingUser && !isDrivingMode {
+        } else if isFollowingUser && !isDrivingMode && selectedSegment == nil && parkPrompt == nil {
             // Normal follow: re-center, keep current zoom and heading.
             // (Drive mode's camera follows the car itself, every frame.)
             if isCovered {
@@ -632,14 +634,55 @@ struct ContentView: View {
     /// each side of the street you're on.
     private func toggleDriving() {
         if isDrivingMode {
+            // Before drive mode's match is gone: it knows the street.
+            let asking = askToParkAfterDriving()
             isDrivingMode = false
             driveMatch = nil
-            mapController.endDrive(center: locationManager.location?.coordinate)
+            if asking, let spot = parkPrompt?.spot {
+                // Close in, with the spot above the sheet.
+                mapController.endDrive(center: MapController.above(spot.coordinate, distance: 350), distance: 350)
+            } else {
+                mapController.endDrive(center: locationManager.location?.coordinate)
+            }
         } else {
             isDrivingMode = true
             isFollowingUser = true
             isDriveFollowing = true
         }
+    }
+
+    /// The car has stopped by a curb after a drive: asks whether to park there,
+    /// saying what applies at that very spot. Once for each stop, and not while
+    /// you're still moving, as when a passenger turns drive mode off.
+    @discardableResult
+    private func askToParkAfterDriving() -> Bool {
+        guard let index = dataService.index, let current = locationManager.location,
+              // An old fix's speed says nothing about now (no signal, or none needed since it stopped).
+              current.speed < 2.5 || Date().timeIntervalSince(current.timestamp) > 5,
+              let started = driveStartedAt, let moved = driveDetector.lastMovingAt, moved > started,
+              parkAskedAt.map({ $0 < moved }) ?? true,
+              parkPrompt == nil, selectedSegment == nil, shownCar == nil, !showCarsSheet, !showHolidaySheet,
+              !showAbout, !showDayParkingStart, !showOnboarding, whatsNew == nil, doubleParkOffer == nil
+        else { return false }
+        // Where the car stopped, if you've walked off since; not where it was
+        // before the app spent a while in the background.
+        let stopped = driveDetector.carLocation.flatMap { $0.distance(from: current) < 150 ? $0 : nil } ?? current
+        guard (0...CurbSpot.maxAccuracy).contains(stopped.horizontalAccuracy),
+              let found = CurbSpot.sides(near: stopped.coordinate, drivenBlock: driveMatch, index: index,
+                                         hydrants: dataService.hydrants) else { return false }
+        let sides = found.spots.map { spot -> ParkPrompt.Side in
+            let side = spot.segment.sideText
+            let hand = spot.segment.id == driveMatch?.left?.id ? "Left"
+                : spot.segment.id == driveMatch?.right?.id ? "Right" : nil
+            return .init(spot: spot, label: hand.map { side.isEmpty ? $0 : "\($0) · \(side)" } ?? side)
+        }
+        // Laid out as they are through the windshield.
+        let likelyID = found.spots[found.likely].segment.id
+        let ordered = sides.sorted { a, _ in a.spot.segment.id == driveMatch?.left?.id }
+        parkAskedAt = Date()
+        parkPrompt = ParkPrompt(sides: ordered,
+                                selected: ordered.firstIndex { $0.spot.segment.id == likelyID } ?? 0)
+        return true
     }
 
     /// Shows what's new, once, to someone who updated to a version that has
@@ -690,7 +733,7 @@ struct ContentView: View {
     /// already. Waits for any sheet to close.
     private func offerDoubleParkReminderIfNeeded() {
         guard scenePhase == .active, !isStagingScreenshot, !showOnboarding, whatsNew == nil,
-              selectedSegment == nil, shownCar == nil, !showCarsSheet, !showHolidaySheet, !showAbout,
+              selectedSegment == nil, parkPrompt == nil, shownCar == nil, !showCarsSheet, !showHolidaySheet, !showAbout,
               doubleParkOffer == nil else { return }
         let now = AppClock.now
         for car in garage.parkedCars {
@@ -742,17 +785,79 @@ struct ContentView: View {
 
     // MARK: - Parking
 
+    /// A block's sheet: its rules, and those right where you are on it.
+    private func detailSheet(for segment: ParkingSegment, spot: CurbSpot?,
+                             prompt: Binding<ParkPrompt>? = nil) -> some View {
+        ParkingDetailSheet(
+            segment: segment,
+            spot: spot,
+            prompt: prompt,
+            holidays: holidayService.holidays,
+            sourceDates: dataService.sourceDates,
+            cars: garage.cars,
+            dayParkingTrip: displayMode == .dayParking ? dayParkingTrip.wrappedValue : nil,
+            onPark: { carID, isCommercialVehicle in
+                park(carID: carID, at: segment, spot: spot, isCommercialVehicle: isCommercialVehicle)
+                // Parked from drive mode: the drive is over.
+                if isDrivingMode { toggleDriving() }
+            },
+            onUnpark: unpark,
+            onAddCar: { name, firstCarName in
+                // The second car names the first too, and its reminders now say which.
+                if garage.cars.count == 1, let first = garage.cars.first {
+                    garage.rename(first.id, to: firstCarName)
+                }
+                let id = garage.add(named: name).id
+                rescheduleAllNotifications()
+                return id
+            }
+        )
+        .presentationCornerRadius(22)
+        .presentationBackground(.regularMaterial)
+        .presentationDragIndicator(.hidden)
+    }
+
+    /// Where on `segment`'s curb you are, if you're at it, from a good recent fix.
+    private func spot(on segment: ParkingSegment) -> CurbSpot? {
+        guard let loc = locationManager.location, (0...CurbSpot.maxAccuracy).contains(loc.horizontalAccuracy),
+              Date().timeIntervalSince(loc.timestamp) < 60 else { return nil }
+        return CurbSpot(segment: segment, near: loc.coordinate, hydrants: dataService.hydrants)
+    }
+
+    /// A car dragged along its block: it's under the rules of its new spot,
+    /// and its reminders follow.
+    private func moveCar(_ id: UUID, to offset: Double) {
+        guard let record = garage[id]?.parked else { return }
+        guard let segment = dataService.index?.segment(id: record.segmentID) else {
+            garage.update(id) { $0.parked?.offsetMeters = offset }
+            return
+        }
+        let along = CurbLine(segment.curve).nearest(to: record.coordinate(atOffset: offset)).along
+        let spot = CurbSpot(segment: segment, along: along, hydrants: dataService.hydrants)
+        garage.update(id) {
+            $0.parked = ParkedCarRecord(segment: segment, offsetMeters: spot.offsetMeters, moveWindows: spot.moveWindows,
+                                        isCommercialVehicle: record.isCommercialVehicle, parkedAt: record.parkedAt)
+        }
+        scheduleNotifications(for: id)
+    }
+
     /// Parks a car at `segment`: nil for the only car, made on the first park.
-    private func park(carID: UUID?, at segment: ParkingSegment, isCommercialVehicle: Bool?) {
+    /// At `spot`, when you're there; otherwise somewhere clear on the block,
+    /// to be dragged into place.
+    private func park(carID: UUID?, at segment: ParkingSegment, spot: CurbSpot?, isCommercialVehicle: Bool?) {
         let id = carID ?? garage.cars.first?.id ?? garage.add(named: Car.defaultName).id
         // A new spot: the old one's reminders, and any repark alarm, are done.
         notificationService.cancelPendingNotifications(for: id)
         // Beside any other car parked on this block, rather than on top of it.
         let taken = garage.parkedCars.filter { $0.id != id && $0.parked?.segmentID == segment.id }
             .compactMap { $0.parked?.offsetMeters }
-        let offset = [20.0, -20, 40, -40, 60, -60]
-            .first { o in abs(o) <= segment.halfBlockLengthMeters && !taken.contains { abs($0 - o) < 10 } } ?? 20
-        let record = ParkedCarRecord(segment: segment, offsetMeters: offset, isCommercialVehicle: isCommercialVehicle)
+        let free = [20.0, -20, 40, -40, 60, -60]
+            .filter { o in abs(o) <= segment.halfBlockLengthMeters && !taken.contains { abs($0 - o) < 10 } }
+        let clear = free.first {
+            CurbSpot(segment: segment, along: segment.halfBlockLengthMeters + $0, hydrants: dataService.hydrants).here.isEmpty
+        }
+        let record = ParkedCarRecord(segment: segment, offsetMeters: spot?.offsetMeters ?? clear ?? free.first ?? 20,
+                                     moveWindows: spot?.moveWindows, isCommercialVehicle: isCommercialVehicle)
         garage.update(id) {
             $0.parked = record
             $0.reparkOfferedCleaningEnds = nil
@@ -790,7 +895,11 @@ struct ContentView: View {
         let now = AppClock.now, holidays = holidayService.holidays
         let deadline = record.nextMove(after: now, holidays: holidays)
         let cleaning = record.cleaning(around: now, holidays: holidays)
-        guard deadline != nil || cleaning != nil else { return }
+        guard deadline != nil || cleaning != nil else {
+            // Moved out of the only rule it was under.
+            notificationService.cancelMoveNotifications(for: id)
+            return
+        }
         Task {
             await notificationService.scheduleNotifications(for: id, deadline: deadline, cleaning: cleaning,
                                                             street: record.street)

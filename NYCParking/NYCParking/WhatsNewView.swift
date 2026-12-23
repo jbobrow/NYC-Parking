@@ -27,6 +27,16 @@ struct WhatsNew: Identifiable {
     /// Every version with something to show. A version without an entry
     /// shows nothing.
     static let releases: [WhatsNew] = [
+        WhatsNew(version: "1.8", items: [
+            Item(icon: "location.fill", title: "The rules right where you are",
+                 detail: "Parking at a curb you're standing by? See the hydrant, school or bus stop zone at that very spot, and any just next to it."),
+            Item(icon: "car.fill", title: "Your car, where you left it",
+                 detail: "Park Here puts the car at your spot on the curb, and reminders count the rules there. Drag it along the block and they follow."),
+            Item(icon: "steeringwheel", title: "Slow down, see more",
+                 detail: "Looking for a spot in drive mode? The map moves in close and calls out the hydrants and no standing zones beside you and coming up."),
+            Item(icon: "parkingsign", title: "Park here?",
+                 detail: "When your drive ends, NYC Parking asks if you're parking, and tells you what to know about that spot first."),
+        ]),
         WhatsNew(version: "1.7.3", items: [
             Item(icon: "hydrant", title: "Fire hydrants",
                  detail: "Zoom in to see the 15 feet on either side of every hydrant in red, where you can't park. Shown in Long-term parking and Day parking."),

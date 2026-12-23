@@ -66,11 +66,29 @@ struct ParkedCarSheet: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
 
+            // A rule in effect right now, like the hydrant it's by.
+            if let rule = record.restrictionInEffect(at: AppClock.now, holidays: holidays) {
+                Label("Move now · \(rule.inEffectText)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(MoveUrgency(days: 0).color)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 16)
+            }
+
             // Move-by date
             if let move = nextMove {
-                Label("\(move.verb) \(moveDateString(move.date))", systemImage: "calendar.badge.clock")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.primary)
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(move.verb) \(moveDateString(move.date))")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        Text(move.what)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 15, weight: .semibold))
+                }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 20)
             }
@@ -86,6 +104,13 @@ struct ParkedCarSheet: View {
                         .padding(.bottom, 20)
                 }
             }
+
+            Label("Drag the car on the map to its exact spot. Its rules and reminders follow.",
+                  systemImage: "hand.draw")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
 
             Spacer(minLength: 0)
 
@@ -152,7 +177,8 @@ struct ParkedCarSheet: View {
     }
 
     private func resolveStreetNumber() async {
-        let location = CLLocation(latitude: record.sidewalkLatitude, longitude: record.sidewalkLongitude)
+        let location = CLLocation(latitude: record.carCoordinate.latitude,
+                                  longitude: record.carCoordinate.longitude)
         let placemarks = try? await CLGeocoder().reverseGeocodeLocation(location)
         if let number = placemarks?.first?.subThoroughfare, !number.isEmpty {
             streetNumber = number

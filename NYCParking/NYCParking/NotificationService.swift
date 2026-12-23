@@ -92,7 +92,7 @@ final class NotificationService: ObservableObject {
     }
 
     /// The move-by reminders and cleaning notice, leaving any repark reminder.
-    private func cancelMoveNotifications(for carID: UUID) {
+    func cancelMoveNotifications(for carID: UUID) {
         UNUserNotificationCenter.current()
             .removePendingNotificationRequests(withIdentifiers: Self.moveNotificationIDs.map { Self.id($0, for: carID) })
     }

@@ -18,16 +18,30 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         manager.requestWhenInUseAuthorization()
     }
 
+    private var isNavigating = false
+
+    /// Every fix rather than one each 50 m, while the exact spot matters:
+    /// choosing where along a curb to park.
+    var isPrecise = false {
+        didSet { if isPrecise != oldValue { updateDistanceFilter() } }
+    }
+
+    private func updateDistanceFilter() {
+        manager.distanceFilter = isNavigating || isPrecise ? kCLDistanceFilterNone : 50
+    }
+
     func startNavigationMode() {
+        isNavigating = true
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.distanceFilter = kCLDistanceFilterNone
+        updateDistanceFilter()
         // Tells Core Location this is in-car use, so it tunes fixes for driving.
         manager.activityType = .automotiveNavigation
     }
 
     func stopNavigationMode() {
+        isNavigating = false
         manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 50
+        updateDistanceFilter()
         manager.activityType = .other
     }
 

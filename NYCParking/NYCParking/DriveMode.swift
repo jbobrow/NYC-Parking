@@ -16,6 +16,10 @@ struct DriveMatch: Equatable {
     let right: ParkingSegment?
     /// The block past the next intersection, shown as you approach it.
     let isUpcoming: Bool
+    /// Going slowly enough to be looking for a spot: the rule on the curb
+    /// right beside you, or coming up, on each side.
+    var besideLeft: CurbBeside? = nil
+    var besideRight: CurbBeside? = nil
 }
 
 /// Works out which block you're driving along and which of its block faces are
@@ -51,8 +55,10 @@ final class DriveMatcher {
 
     func reset() { current = nil }
 
-    /// - Parameter course: direction of travel, or nil when stopped (keeps the current block).
-    func match(position: CLLocationCoordinate2D, course: Double?, speed: Double,
+    /// - Parameters:
+    ///   - course: direction of travel, or nil when stopped (keeps the current block).
+    ///   - isSlow: looking for a spot, so stay on the block beside you to its end.
+    func match(position: CLLocationCoordinate2D, course: Double?, speed: Double, isSlow: Bool,
                index: SegmentIndex) -> DriveMatch? {
         let hits = candidates(near: position, course: course, index: index)
         let kept = current.flatMap { cur in hits.first { $0.blockID == cur.hit.blockID } }
@@ -74,7 +80,7 @@ final class DriveMatcher {
 
         // Approaching the end of the block: preview the next one.
         let remaining = forward ? hit.length - hit.along : hit.along
-        if let course, speed > 2, remaining < Self.previewDistance {
+        if let course, speed > 2, !isSlow, remaining < Self.previewDistance {
             let travel = forward ? hit.tangent : normalize(hit.tangent + 180)
             let ahead = offset(position, meters: remaining + 20, bearing: travel)
             if let next = candidates(near: ahead, course: travel, index: index)
@@ -84,6 +90,20 @@ final class DriveMatcher {
             }
         }
         return makeMatch(hit, forward: forward, upcoming: false, index: index)
+    }
+
+    /// The match with what's right beside the car on each side.
+    func addingBeside(to match: DriveMatch, position: CLLocationCoordinate2D, hydrants: HydrantZones?,
+                      calendar: CountdownCalendar) -> DriveMatch {
+        guard !match.isUpcoming, let current else { return match }
+        let beside = { (segment: ParkingSegment?) in
+            segment.flatMap { CurbBeside.find(on: $0, at: position, forward: current.forward,
+                                              hydrants: hydrants, calendar: calendar) }
+        }
+        var match = match
+        match.besideLeft = beside(match.left)
+        match.besideRight = beside(match.right)
+        return match
     }
 
     private func makeMatch(_ hit: Hit, forward: Bool, upcoming: Bool, index: SegmentIndex) -> DriveMatch {
@@ -160,9 +180,15 @@ private func project(_ p: MKMapPoint, onto curve: [CLLocationCoordinate2D], mete
 final class DriveController {
     weak var mapView: MKMapView?
     var index: () -> SegmentIndex? = { nil }
+    var hydrants: () -> HydrantZones? = { nil }
+    var calendar: () -> CountdownCalendar = { CountdownCalendar(holidays: []) }
     var onMatch: (DriveMatch?) -> Void = { _ in }
     var onFollowChange: (Bool) -> Void = { _ in }
+    var onSlowChange: () -> Void = { }
 
+    /// Slow enough to be looking for a spot: the camera comes in closer, the
+    /// anytime zones show, and the cards say what's right beside you.
+    private(set) var isSlow = true
     private(set) var isActive = false
     private(set) var isFollowing = true
 
@@ -174,6 +200,11 @@ final class DriveController {
     private static let blendDuration = 0.9
     private static let movingSpeed = 1.5      // m/s; below this, hold heading
     private static let staleFixAge = 3.0      // seconds
+    /// Cruising for a spot, about 10 mph; not again until past 15, so it
+    /// doesn't flicker at one speed.
+    private static let slowBelow = 4.5, slowUntil = 6.7   // m/s
+    /// Fixes worse than this can't say what's beside the car.
+    private static let besideAccuracy = 20.0   // meters
     /// How far ahead of the car to aim the camera (as a fraction of camera
     /// distance), so the car sits in the lower third with the road ahead in view.
     private static let aheadFactor = 0.15
@@ -187,6 +218,7 @@ final class DriveController {
         let time: CFTimeInterval
         let speed: Double
         let course: Double?
+        let accuracy: Double
     }
     private var fix: Fix?
     private var previousLocation: CLLocation?
@@ -204,6 +236,7 @@ final class DriveController {
         guard !isActive, let mapView else { return }
         isActive = true
         isFollowing = true
+        isSlow = true
         heading = mapView.camera.heading
         mapView.addSubview(puck)
         puck.isHidden = true
@@ -268,8 +301,14 @@ final class DriveController {
         // Timestamp the fix by when it was measured, not when it arrived.
         let age = min(max(Date().timeIntervalSince(location.timestamp), 0), 1)
         let newFix = Fix(coordinate: location.coordinate, time: CACurrentMediaTime() - age,
-                         speed: speed, course: speed >= Self.movingSpeed ? course : nil)
+                         speed: speed, course: speed >= Self.movingSpeed ? course : nil,
+                         accuracy: location.horizontalAccuracy)
         fix = newFix
+        let slow = speed < (isSlow ? Self.slowUntil : Self.slowBelow)
+        if slow != isSlow {
+            isSlow = slow
+            onSlowChange()
+        }
 
         // First fix, or a jump no smoothing should hide: snap.
         let point = MKMapPoint(location.coordinate)
@@ -287,7 +326,7 @@ final class DriveController {
         // No fix for a while (lost signal, or a replayed route ended): treat the
         // car as stopped rather than carrying the last speed forward.
         if now - fix.time > Self.staleFixAge {
-            fix = Fix(coordinate: fix.coordinate, time: fix.time, speed: 0, course: nil)
+            fix = Fix(coordinate: fix.coordinate, time: fix.time, speed: 0, course: nil, accuracy: fix.accuracy)
         }
         let mppm = MKMetersPerMapPointAtLatitude(fix.coordinate.latitude)
 
@@ -311,8 +350,12 @@ final class DriveController {
 
         if now - lastMatchTime > 0.2, let index = index() {
             lastMatchTime = now
-            let match = matcher.match(position: shown.coordinate, course: travelCourse,
-                                      speed: fix.speed, index: index)
+            var match = matcher.match(position: shown.coordinate, course: travelCourse,
+                                      speed: fix.speed, isSlow: isSlow, index: index)
+            if isSlow, fix.accuracy <= Self.besideAccuracy, let block = match {
+                match = matcher.addingBeside(to: block, position: shown.coordinate, hydrants: hydrants(),
+                                             calendar: calendar())
+            }
             if match != lastMatch {
                 lastMatch = match
                 onMatch(match)
@@ -328,8 +371,11 @@ final class DriveController {
         heading = smoothAngle(heading, targetHeading, 1 - exp(-dt / Self.headingTau))
 
         // Zoom out with speed so there's more road ahead at higher speeds.
+        // Down at the speed of looking for a spot, come in to where the curb's
+        // hydrants and short zones can be made out.
         let speedFactor = min(max((fix.speed - 3) / 12, 0), 1)
-        let targetDistance = 380 + 320 * speedFactor
+        let cruiseFactor = min(max((fix.speed - 2) / 4, 0), 1)
+        let targetDistance = 230 + 150 * cruiseFactor + 320 * speedFactor
         distance += (targetDistance - distance) * (1 - exp(-dt / Self.zoomTau))
 
         if isFollowing {
@@ -445,9 +491,18 @@ struct DriveHUD: View {
                     }
                     .id(match?.blockID)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    if match?.besideLeft != nil || match?.besideRight != nil {
+                        HStack(alignment: .top, spacing: 8) {
+                            BesideCard(beside: match?.besideLeft, isLeft: true, calendar: calendar)
+                            BesideCard(beside: match?.besideRight, isLeft: false, calendar: calendar)
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: match?.blockID)
+            .animation(.easeInOut(duration: 0.2), value: match?.besideLeft)
+            .animation(.easeInOut(duration: 0.2), value: match?.besideRight)
         }
     }
 
@@ -494,6 +549,74 @@ struct DriveHUD: View {
         .padding(.horizontal, 16)
         .modifier(GlassRoundedBackground())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// At the speed of looking for a spot: the hydrant or short zone right beside
+/// you on one side ("HERE"), or how far ahead it is. The card above is about
+/// the block; this is about the few feet of it you'd be parking on.
+private struct BesideCard: View {
+    let beside: CurbBeside?
+    let isLeft: Bool
+    let calendar: CountdownCalendar
+
+    var body: some View {
+        if let beside {
+            let isHere = beside.feetAhead == nil
+            let countdown = beside.rule.countdown(in: calendar)
+            let color = countdown?.kind.isCommercialOnly == true ? MeterState.Kind.commercialOnly.color
+                                                                 : MoveUrgency(days: countdown?.days).color
+            let textColor = countdown?.kind.isCommercialOnly == true ? MeterState.Kind.commercialOnly.textColor
+                                                                     : MoveUrgency(days: countdown?.days).textColor
+            HStack(spacing: 8) {
+                beside.rule.icon
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(isHere ? textColor : color)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(beside.feetAhead.map { "IN \($0) FT" } ?? "HERE")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .opacity(0.75)
+                    Text(beside.rule.shortTitle)
+                        .font(.system(size: 16, weight: .heavy, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    if let when {
+                        Text(when)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .opacity(0.85)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(isHere ? textColor : .primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background {
+                if isHere { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(color) }
+            }
+            .modifier(GlassRoundedBackground(enabled: !isHere, cornerRadius: 16))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spokenText(beside))
+        } else {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+        }
+    }
+
+    private func spokenText(_ beside: CurbBeside) -> String {
+        let side = isLeft ? "Left" : "Right"
+        let place = beside.feetAhead.map { "in \($0) feet" } ?? "right here"
+        let detail = when.map { ", \($0)" } ?? ""
+        return "\(side), \(place): \(beside.rule.shortTitle)\(detail)"
+    }
+
+    private var when: String? {
+        guard let beside else { return nil }
+        if case .hydrant = beside.rule.source { return "15 ft each side" }
+        let text = beside.rule.whenText(in: calendar)
+        return text.isEmpty ? nil : text.prefix(1).uppercased() + text.dropFirst()
     }
 }
 
@@ -794,6 +917,13 @@ enum StreetName {
 @MainActor
 final class DriveDetector: ObservableObject {
     @Published private(set) var isLikelyDriving = false
+    /// A drive came to its end: you're walking, or have been stopped longer
+    /// than any light. Until you drive again.
+    @Published private(set) var hasParked = false
+    /// Where the car was last: kept as you walk away from it.
+    private(set) var carLocation: CLLocation?
+    /// The last time you were clearly driving.
+    private(set) var lastMovingAt: Date?
 
     private let activity = CMMotionActivityManager()
     private var isRunning = false
@@ -802,13 +932,20 @@ final class DriveDetector: ObservableObject {
     /// once access is granted.
     private var receivingActivity = false
     private var inVehicle = false
-    private var lastMovingAt: Date?
+    private var isWalking = false
+    /// Where the car first stopped, after last moving faster than a walk.
+    private var stoppedAt: CLLocation?
     private var fastSince: Date?
 
     private static let movingSpeed = 4.0          // m/s (≈ 9 mph): clearly not walking
     private static let recentWindow = 180.0       // seconds: a long light doesn't end a drive
     private static let fallbackSpeed = 8.0        // m/s (≈ 18 mph), sustained, without motion data
     private static let fallbackDuration = 20.0    // seconds
+    private static let creepingSpeed = 2.5        // m/s: faster than a walk
+    private static let stoppedSpeed = 0.7         // m/s
+    private static let maneuverMeters = 15.0      // backing into a spot after first stopping
+    private static let walkingDelay = 5.0         // seconds stopped, when you're walking
+    private static let parkedDelay = 150.0        // seconds stopped: longer than a light
 
     /// Only once allowed (asked during onboarding), so detection never triggers
     /// a permission prompt of its own.
@@ -842,6 +979,7 @@ final class DriveDetector: ObservableObject {
             activity.startActivityUpdates(to: .main) { [weak self] a in
                 guard let self, let a else { return }
                 self.inVehicle = a.automotive && a.confidence != .low
+                self.isWalking = a.walking && !a.automotive && a.confidence != .low
                 self.evaluate()
             }
         }
@@ -855,12 +993,28 @@ final class DriveDetector: ObservableObject {
             receivingActivity = false
         }
         inVehicle = false
+        isWalking = false
         isLikelyDriving = false
     }
 
     func ingest(_ location: CLLocation) {
         let now = Date()
-        if location.speed >= Self.movingSpeed { lastMovingAt = now }
+        if location.speed >= Self.movingSpeed {
+            lastMovingAt = now
+            if hasParked { hasParked = false }
+        }
+        if location.speed >= Self.creepingSpeed {
+            stoppedAt = nil
+            carLocation = location
+        } else if location.speed < Self.stoppedSpeed, !isWalking {
+            // Follows the car into its spot, but not you down the street.
+            if let stop = stoppedAt {
+                if location.distance(from: stop) <= Self.maneuverMeters { carLocation = location }
+            } else {
+                stoppedAt = location
+                carLocation = location
+            }
+        }
         if location.speed >= Self.fallbackSpeed {
             if fastSince == nil { fastSince = now }
         } else {
@@ -869,9 +1023,14 @@ final class DriveDetector: ObservableObject {
         evaluate()
     }
 
-    private func evaluate() {
+    /// Looks again as time passes: no new fixes come while the car stands still.
+    func evaluate() {
         guard isRunning else { return }
         let now = Date()
+        if !hasParked, let lastMovingAt {
+            let stopped = now.timeIntervalSince(lastMovingAt)
+            if stopped >= Self.parkedDelay || (isWalking && stopped >= Self.walkingDelay) { hasParked = true }
+        }
         let driving: Bool
         if motionUsable {
             let recentlyMoving = lastMovingAt.map { now.timeIntervalSince($0) < Self.recentWindow } ?? false
