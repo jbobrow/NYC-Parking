@@ -508,7 +508,7 @@ struct ContentView: View {
         }
         // Still in drive mode when the car's parked: ask from there.
         .onChange(of: driveDetector.hasParked) { _, parked in
-            if parked, isDrivingMode { askToParkAfterDriving() }
+            if parked, isDrivingMode { askToPark(endedByHand: false) }
         }
         .task(id: isDrivingMode) {
             // Fixes can stop coming once the car does.
@@ -632,10 +632,11 @@ struct ContentView: View {
 
     /// Drive mode: a 3D camera that follows the car, with the parking rules for
     /// each side of the street you're on.
-    private func toggleDriving() {
+    /// Turned off by hand, it asks whether you're parking there.
+    private func toggleDriving(asksToPark: Bool = true) {
         if isDrivingMode {
             // Before drive mode's match is gone: it knows the street.
-            let asking = askToParkAfterDriving()
+            let asking = asksToPark && askToPark(endedByHand: true)
             isDrivingMode = false
             driveMatch = nil
             if asking, let spot = parkPrompt?.spot {
@@ -651,16 +652,19 @@ struct ContentView: View {
         }
     }
 
-    /// The car has stopped by a curb after a drive: asks whether to park there,
-    /// saying what applies at that very spot. Once for each stop, and not while
-    /// you're still moving, as when a passenger turns drive mode off.
+    /// By a curb at the end of a drive: asks whether to park there, saying what
+    /// applies at that very spot. On its own, once for each stop after driving.
+    /// Turning drive mode off always asks, even after a "Not Now" at the same
+    /// stop, but not while the car's still going, as when a passenger does it.
     @discardableResult
-    private func askToParkAfterDriving() -> Bool {
+    private func askToPark(endedByHand: Bool) -> Bool {
         guard let index = dataService.index, let current = locationManager.location,
-              // An old fix's speed says nothing about now (no signal, or none needed since it stopped).
-              current.speed < 2.5 || Date().timeIntervalSince(current.timestamp) > 5,
-              let started = driveStartedAt, let moved = driveDetector.lastMovingAt, moved > started,
-              parkAskedAt.map({ $0 < moved }) ?? true,
+              // Rolling to a stop counts as stopped when you say the drive's over. An old fix's
+              // speed says nothing about now (no signal, or none needed since it stopped).
+              current.speed < (endedByHand ? 4 : 2.5) || Date().timeIntervalSince(current.timestamp) > 5,
+              let started = driveStartedAt else { return false }
+        let moved = driveDetector.lastMovingAt.flatMap { $0 > started ? $0 : nil }
+        guard endedByHand || moved.map({ moved in parkAskedAt.map { $0 < moved } ?? true }) ?? false,
               parkPrompt == nil, selectedSegment == nil, shownCar == nil, !showCarsSheet, !showHolidaySheet,
               !showAbout, !showDayParkingStart, !showOnboarding, whatsNew == nil, doubleParkOffer == nil
         else { return false }
@@ -670,6 +674,11 @@ struct ContentView: View {
         guard (0...CurbSpot.maxAccuracy).contains(stopped.horizontalAccuracy),
               let found = CurbSpot.sides(near: stopped.coordinate, drivenBlock: driveMatch, index: index,
                                          hydrants: dataService.hydrants) else { return false }
+        // Drive mode turned on and off beside your parked car: it's parked already.
+        if moved == nil, garage.parkedCars.contains(where: { car in
+            found.spots.contains { $0.segment.id == car.parked?.segmentID
+                && abs($0.offsetMeters - (car.parked?.offsetMeters ?? 0)) < 15 }
+        }) { return false }
         let sides = found.spots.map { spot -> ParkPrompt.Side in
             let side = spot.segment.sideText
             let hand = spot.segment.id == driveMatch?.left?.id ? "Left"
@@ -799,7 +808,7 @@ struct ContentView: View {
             onPark: { carID, isCommercialVehicle in
                 park(carID: carID, at: segment, spot: spot, isCommercialVehicle: isCommercialVehicle)
                 // Parked from drive mode: the drive is over.
-                if isDrivingMode { toggleDriving() }
+                if isDrivingMode { toggleDriving(asksToPark: false) }
             },
             onUnpark: unpark,
             onAddCar: { name, firstCarName in
