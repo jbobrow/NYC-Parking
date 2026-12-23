@@ -206,6 +206,19 @@ struct ScreenshotScene {
             center: .init(latitude: 40.6849, longitude: -73.9488), spanMeters: (330, 150),
             heading: 0, mode: .countdown, clock: "2026-09-29T18:00:00-04:00",
             selectedSegmentID: "48911R"),
+        // Clermont Ave by Myrtle the evening before a school day: no standing
+        // from 7 AM on part of the west side. Pair with
+        // xcrun simctl location booted set 40.694644,-73.971190
+        "school-spot": ScreenshotScene(
+            center: .init(latitude: 40.6942, longitude: -73.9711), spanMeters: (200, 90),
+            heading: 0, mode: .countdown, clock: "2027-01-05T20:00:00-05:00",
+            selectedSegmentID: "90380R"),
+        // Creeping down that block in drive mode: replay with
+        // xcrun simctl location booted start --speed=3 40.695784,-73.971388 40.693250,-73.970876
+        "drive-slow": ScreenshotScene(
+            center: .init(latitude: 40.6957, longitude: -73.9714), spanMeters: (200, 90),
+            heading: 171, mode: .countdown, clock: "2027-01-05T20:00:00-05:00",
+            startsDriving: true),
         // 3rd Ave in Sunset Park: 1-hour parking 8 AM–7 PM, and midnight cleaning.
         "limit": ScreenshotScene(
             center: .init(latitude: 40.6585, longitude: -74.0030), spanMeters: (330, 150),

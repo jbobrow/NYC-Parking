@@ -34,12 +34,19 @@ final class MapController {
     }
 
     /// Leaves drive mode's 3D camera for a flat, north-up view.
-    func endDrive(center: CLLocationCoordinate2D?) {
+    /// `distance`: how high to look from, closer in to show a spot to park.
+    func endDrive(center: CLLocationCoordinate2D?, distance: CLLocationDistance = 700) {
         drive?.stop()
         guard let mapView else { return }
         let camera = MKMapCamera(lookingAtCenter: center ?? mapView.centerCoordinate,
-                                 fromDistance: 700, pitch: 0, heading: 0)
+                                 fromDistance: distance, pitch: 0, heading: 0)
         mapView.setCamera(camera, animated: true)
+    }
+
+    /// A center that puts `coordinate` in the upper part of a north-up map seen
+    /// from `distance`, clear of a sheet over the lower half.
+    static func above(_ coordinate: CLLocationCoordinate2D, distance: CLLocationDistance) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: coordinate.latitude - distance * 0.16 / 111_320, longitude: coordinate.longitude)
     }
 
     func setRegion(center: CLLocationCoordinate2D, meters: CLLocationDistance, animated: Bool = true) {
@@ -101,6 +108,8 @@ struct ParkingMapView: UIViewRepresentable {
     let dayParking: DayParkingSnapshot?
     /// Latest location while driving; drives the 3D camera.
     var driveLocation: CLLocation? = nil
+    /// Now, for which of the rules beside the car matters most.
+    var driveCalendar: () -> CountdownCalendar = { CountdownCalendar(holidays: []) }
     var onDriveMatch: (DriveMatch?) -> Void = { _ in }
     /// Whether drive mode is following the car (false after the user moves the map).
     var onDriveFollowChange: (Bool) -> Void = { _ in }
@@ -199,6 +208,12 @@ extension ParkingMapView {
             mapGestures = Self.gestureRecognizers(in: mapView)
             drive.mapView = mapView
             drive.index = { [weak self] in self?.index }
+            drive.hydrants = { [weak self] in self?.hydrants }
+            drive.calendar = { [weak self] in self?.parent.driveCalendar() ?? CountdownCalendar(holidays: []) }
+            drive.onSlowChange = { [weak self] in
+                guard let self, let mapView = self.mapView, self.isDriving else { return }
+                self.updateMarks(mpp: self.metersPerPoint(mapView))
+            }
             drive.onMatch = { [weak self] in self?.parent.onDriveMatch($0) }
             drive.onFollowChange = { [weak self] in self?.parent.onDriveFollowChange($0) }
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleMapTap(_:)))
@@ -368,10 +383,11 @@ extension ParkingMapView {
 
         private func updateMarks(mpp: Double) {
             if !isDriving { applyStripeWidth(StripeBuilder.lineWidth(metersPerPoint: mpp)) }
-            let closeUp = mpp < StripeBuilder.closeUpMetersPerPoint
+            // Driving, the anytime zones come and go with speed rather than zoom.
+            let closeUp = isDriving ? drive.isSlow : mpp < StripeBuilder.closeUpMetersPerPoint
             if closeUp != isCloseUp {
                 isCloseUp = closeUp
-                show(layerOverlays)
+                showCloseUpOverlays(closeUp)
             }
             let target: MarkLayer
             if displayMode == .countdown {
@@ -456,6 +472,23 @@ extension ParkingMapView {
             shownOverlays = isCloseUp ? overlays : overlays.filter { !$0.isCloseUpOnly }
             // Above roads but below street-name labels, so names stay legible.
             mapView.addOverlays(shownOverlays, level: .aboveRoads)
+        }
+
+        /// Adds or removes just the close-up overlays: redrawing the whole city
+        /// would hitch, and in drive mode this happens on the move.
+        private func showCloseUpOverlays(_ showing: Bool) {
+            guard let mapView else { return }
+            let closeUp = layerOverlays.filter(\.isCloseUpOnly)
+            guard !closeUp.isEmpty else { return }
+            shownOverlays = showing ? layerOverlays : layerOverlays.filter { !$0.isCloseUpOnly }
+            guard showing else { mapView.removeOverlays(closeUp); return }
+            // Timed zones, last in the layer, stay on top.
+            if let above = layerOverlays.lastIndex(where: \.isCloseUpOnly).map({ $0 + 1 }),
+               above < layerOverlays.count {
+                for overlay in closeUp { mapView.insertOverlay(overlay, below: layerOverlays[above]) }
+            } else {
+                mapView.addOverlays(closeUp, level: .aboveRoads)
+            }
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
@@ -573,7 +606,11 @@ extension ParkingMapView {
                 if a.priority != b.priority { return a.priority > b.priority }
                 return a.segmentID < b.segmentID
             }
-            var placed: [OrientedRect] = []
+            // A parked car stays where it is, so a pill it would cover gives way.
+            var placed = carAnnotations.values.map {
+                OrientedRect(center: mapView.convert($0.coordinate, toPointTo: mapView),
+                             size: CGSize(width: 36, height: 36), angle: 0, margin: 0)
+            }
             for view in views {
                 guard let annotation = view.annotation else { continue }
                 let center = mapView.convert(annotation.coordinate, toPointTo: mapView)
@@ -653,6 +690,7 @@ extension ParkingMapView {
                     mapView.addAnnotation(annotation)
                 }
             }
+            if labelStyle != nil { scheduleDeclutter() }
         }
 
         /// Drags a car along its block: the finger's position is projected onto
@@ -677,14 +715,10 @@ extension ParkingMapView {
             case .ended, .cancelled, .failed:
                 guard let drag = carDrag, drag.carID == car.carID else { return }
                 carDrag = nil
-                var offset = drag.offset
-                // Keep the car clear of the block's center label.
-                let clearance = 12.0
-                if abs(offset) < clearance { offset = offset >= 0 ? clearance : -clearance }
-                let limit = record.halfBlockLengthMeters
-                offset = max(-limit, min(limit, offset))
-                car.coordinate = record.coordinate(atOffset: offset)
-                parent.onCarMoved(car.carID, offset)
+                // Right where it was dropped: which rules it's under depends on it.
+                car.coordinate = record.coordinate(atOffset: drag.offset)
+                parent.onCarMoved(car.carID, drag.offset)
+                declutter()
             default:
                 break
             }

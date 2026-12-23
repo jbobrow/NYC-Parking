@@ -266,11 +266,14 @@ extension ParkingSegment {
     /// The next rule with hours on only part of the block (left out of
     /// `moveWindows`): in effect now, or starting before `deadline` (minutes
     /// after the calendar's midnight). In effect wins, then the soonest.
-    /// Anytime zones, time limits and notices are only listed.
-    func partOfBlockRule(in cal: CountdownCalendar,
-                         before deadline: Int) -> (rule: CurbRestriction, when: MoveCountdown)? {
+    /// Anytime zones, time limits and notices are only listed. `unlocatedOnly`:
+    /// just those whose stretch isn't known, when the rest are already
+    /// accounted for at a spot (`CurbSpot`).
+    func partOfBlockRule(in cal: CountdownCalendar, before deadline: Int,
+                         unlocatedOnly: Bool = false) -> (rule: CurbRestriction, when: MoveCountdown)? {
         let order = { (c: MoveCountdown) in (c.isUnderway ? 0 : 1, c.days * 24 * 60 + c.startMinutes) }
-        return restrictions.filter { $0.partOfBlock && !$0.isAnytime && $0.kind != .limit && $0.kind != .notice }
+        return restrictions.filter { $0.partOfBlock && !$0.isAnytime && $0.kind != .limit && $0.kind != .notice
+                                     && (!unlocatedOnly || $0.stretches.isEmpty) }
             .compactMap { r in
                 MoveCountdown.next(for: r.curbWindows, in: cal).map { (rule: r, when: $0) }
             }

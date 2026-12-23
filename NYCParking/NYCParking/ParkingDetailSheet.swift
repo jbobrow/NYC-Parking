@@ -1,7 +1,28 @@
 import SwiftUI
 
+/// Asking to park where a drive just ended: the curb on each side of the
+/// street there, and which one is picked.
+struct ParkPrompt: Identifiable {
+    struct Side {
+        let spot: CurbSpot
+        /// "Left · East", or "East side" when the way it was driven isn't known.
+        let label: String
+    }
+
+    let id = UUID()
+    let sides: [Side]
+    var selected: Int
+
+    var spot: CurbSpot { sides[selected].spot }
+}
+
 struct ParkingDetailSheet: View {
     let segment: ParkingSegment
+    /// Where on this curb you are, when you're at it: parking puts the car
+    /// there, under the rules of that very spot.
+    var spot: CurbSpot? = nil
+    /// Set when a drive just ended here: the sheet asks to park, on either side.
+    var prompt: Binding<ParkPrompt>? = nil
     let holidays: [NamedHoliday]
     let sourceDates: DataSourceDates
     let cars: [Car]
@@ -44,6 +65,7 @@ struct ParkingDetailSheet: View {
 
     private struct ParkWarning {
         let title: String
+        var detail: String? = nil
         let isCommercialVehicle: Bool?
     }
     /// The sheet rests at two heights that fit its content: collapsed (header,
@@ -85,6 +107,11 @@ struct ParkingDetailSheet: View {
 
                         // Street header
                         VStack(alignment: .leading, spacing: 5) {
+                            if prompt != nil {
+                                Text("Park here?")
+                                    .font(.system(size: 28, weight: .heavy, design: .rounded))
+                                    .padding(.bottom, 4)
+                            }
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(segment.street.localizedCapitalized)
                                     .font(.system(size: 22, weight: .bold))
@@ -114,8 +141,16 @@ struct ParkingDetailSheet: View {
                                     .foregroundStyle(.secondary)
                             }
 
-                            if !segment.side.isEmpty {
-                                Text(sideLabel)
+                            if let prompt, prompt.wrappedValue.sides.count > 1 {
+                                Picker("Side of the street", selection: prompt.selected) {
+                                    ForEach(prompt.wrappedValue.sides.indices, id: \.self) { i in
+                                        Text(prompt.wrappedValue.sides[i].label).tag(i)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .padding(.top, 10)
+                            } else if !segment.side.isEmpty {
+                                Text(segment.sideText)
                                     .font(.caption)
                                     .foregroundStyle(.tertiary)
                                     .padding(.top, 1)
@@ -125,10 +160,18 @@ struct ParkingDetailSheet: View {
 
                         // What the rules mean right now, strictest first.
                         TimelineView(.everyMinute) { _ in
-                            VerdictRow(segment: segment, holidays: holidays, trip: dayParkingTrip)
+                            VerdictRow(segment: segment, spot: spot, holidays: holidays, trip: dayParkingTrip)
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 16)
+
+                        if let spot {
+                            TimelineView(.everyMinute) { _ in
+                                SpotSection(spot: spot, calendar: CountdownCalendar(holidays: holidays))
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.top, 14)
+                        }
 
                         detailsToggle
                             .padding(.horizontal, 20)
@@ -173,6 +216,13 @@ struct ParkingDetailSheet: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 10)
+
+                if prompt != nil {
+                    Button("Not Now") { dismiss() }
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.bottom, 6)
+                }
 
                 Text(footnote)
                     .font(.caption2)
@@ -265,10 +315,14 @@ struct ParkingDetailSheet: View {
                presenting: parkWarning) { warning in
             Button("Park Anyway", role: .destructive) { park(isCommercialVehicle: warning.isCommercialVehicle) }
             Button("Cancel", role: .cancel) { }
-        } message: { _ in
-            Text("Parking here now can get you a ticket or towed." + movesHereNote)
+        } message: { warning in
+            Text((warning.detail.map { $0 + " " } ?? "")
+                 + "Parking here now can get you a ticket or towed." + movesHereNote)
         }
     }
+
+    /// The rules a car parked here is under: this spot's, or the block's.
+    private var moveWindows: [CurbWindow] { spot?.moveWindows ?? segment.moveWindows }
 
     private var hasSeveralCars: Bool { cars.count > 1 }
 
@@ -359,17 +413,23 @@ struct ParkingDetailSheet: View {
     /// Parks, unless a rule in effect right now means this car can't be here,
     /// in which case it warns first.
     private func attemptPark(isCommercialVehicle: Bool?) {
-        let windows = segment.moveWindows.forVehicle(isCommercial: isCommercialVehicle)
-        if let rule = windows.restrictionInEffect(in: CountdownCalendar(holidays: holidays)) {
+        let windows = moveWindows.forVehicle(isCommercial: isCommercialVehicle)
+        if spot?.here.contains(where: { $0.source == .hydrant }) == true {
+            parkWarning = ParkWarning(title: "Fire hydrant", detail: "There's no standing within 15 feet of one, anytime.",
+                                      isCommercialVehicle: isCommercialVehicle)
+        } else if let rule = windows.restrictionInEffect(in: CountdownCalendar(holidays: holidays)) {
             parkWarning = ParkWarning(title: rule.inEffectText, isCommercialVehicle: isCommercialVehicle)
         } else {
             park(isCommercialVehicle: isCommercialVehicle)
         }
     }
 
-    /// A truck loading zone covering the block.
+    /// A truck loading zone covering the block, or this spot on it.
     private var loadingZone: CurbRestriction? {
         segment.restrictions.first { $0.kind == .loading && !$0.partOfBlock }
+            ?? spot?.here.lazy.compactMap { rule in
+                if case .posted(let r) = rule.source, r.kind == .loading { r } else { nil }
+            }.first
     }
 
     /// "Only commercial vehicles can park here until 2 PM." / "…Mon–Fri 7 AM–2 PM.",
@@ -386,7 +446,7 @@ struct ParkingDetailSheet: View {
             return "Only commercial vehicles can park here \(when).\(movesHereNote)"
         }
         guard let zone = loadingZone else { return "" }
-        let now = MoveCountdown.next(for: segment.moveWindows.filter { $0.kind == .loading }, in: cal)
+        let now = MoveCountdown.next(for: moveWindows.filter { $0.kind == .loading }, in: cal)
         let when = now.flatMap { c in
             c.isUnderway ? c.endMinutes.map { "until \(ParkingTime.format(minutes: $0 % (24 * 60)))" } : nil
         } ?? (zone.isAnytime ? "anytime" : zone.hoursText ?? "")
@@ -473,32 +533,33 @@ struct ParkingDetailSheet: View {
         let asOf = sources.isEmpty ? "" : "\n" + sources.joined(separator: " · ")
         return "Posted signs take precedence." + asOf
     }
-
-    private var sideLabel: String {
-        let map = ["N": "North side", "S": "South side", "E": "East side", "W": "West side"]
-        return map[segment.side.uppercased()] ?? "\(segment.side) side"
-    }
 }
 
 /// "No standing until 7 PM", "Free until Thu 8:30 AM · then street cleaning";
 /// for a planned stay, "Free for 2 hr", "No parking for 2 hr".
 private struct VerdictRow: View {
     let segment: ParkingSegment
+    /// Counts the rules at this very spot too.
+    let spot: CurbSpot?
     let holidays: [NamedHoliday]
     let trip: DayParkingTrip?
 
     var body: some View {
         let tripCal = trip?.calendar(holidays: holidays)
-        if let trip, let tripCal, let verdict = segment.dayParkingVerdict(minutes: trip.minutes, in: tripCal) {
+        if let trip, let tripCal, let verdict = segment.dayParkingVerdict(minutes: trip.minutes, in: tripCal,
+                                                                               windows: spot?.moveWindows) {
             let canPark = if case .noParking = verdict { false } else { true }
             row(color: verdict.kind.color, title: Self.title(verdict, trip),
                 detail: (trip.start == nil ? "" : "From \(trip.startText) · ") + verdict.sentence,
                 partOfBlock: canPark ? segment.partOfBlockRule(in: tripCal,
-                                                               before: tripCal.minuteOfDay + trip.minutes) : nil)
+                                                               before: tripCal.minuteOfDay + trip.minutes,
+                                                               unlocatedOnly: spot != nil) : nil)
         } else {
             nowRow
         }
     }
+
+    private var moveWindows: [CurbWindow] { spot?.moveWindows ?? segment.moveWindows }
 
     private static func title(_ v: DayParkingVerdict, _ trip: DayParkingTrip) -> String {
         switch v.kind {
@@ -541,13 +602,14 @@ private struct VerdictRow: View {
 
     private var nowRow: some View {
         let cal = CountdownCalendar(holidays: holidays)
-        let countdown = MoveCountdown.next(for: segment.moveWindows, in: cal)
+        let countdown = MoveCountdown.next(for: moveWindows, in: cal)
         let (title, detail) = texts(countdown)
         let cantPark = countdown.map { $0.isUnderway && !$0.kind.isMeter } ?? false
         // Before "Free until …" runs out, or any time this week.
         let deadline = countdown.map { $0.days * 24 * 60 + $0.startMinutes } ?? 8 * 24 * 60
         return row(color: dotColor(countdown), title: title, detail: detail,
-                   partOfBlock: cantPark ? nil : segment.partOfBlockRule(in: cal, before: deadline))
+                   partOfBlock: cantPark ? nil : segment.partOfBlockRule(in: cal, before: deadline,
+                                                                          unlocatedOnly: spot != nil))
     }
 
     /// "Truck loading at the Greenwich Street end until 7 PM", "No standing on
@@ -586,20 +648,26 @@ private struct VerdictRow: View {
     }
 
     private func texts(_ c: MoveCountdown?) -> (String, String?) {
-        guard !segment.moveWindows.isEmpty else { return ("No rules for the whole block", nil) }
+        guard !moveWindows.isEmpty else {
+            return (spot == nil ? "No rules for the whole block" : "No posted rules right here", nil)
+        }
         guard let c else { return ("Free all week", nil) }
         if c.isUnderway {
             let until = c.endMinutes.map { " until \(ParkingTime.format(minutes: $0 % (24 * 60)))" } ?? " anytime"
             switch c.kind {
             case .cleaning:   return ("Street cleaning" + until, nil)
-            case .noStanding: return ("No standing" + until, "You can stop to drop off or pick up passengers.")
+            case .noStanding:
+                // A hydrant's curb isn't for that either.
+                let isHydrant = spot?.here.contains { $0.source == .hydrant } ?? false
+                return ("No standing" + until, isHydrant ? nil : "You can stop to drop off or pick up passengers.")
             case .noParking:  return ("No parking" + until, nil)
             case .noStopping: return ("No stopping" + until, nil)
             case .commercial: return ("Commercial vehicles only" + until, nil)
             case .loading:    return ("Truck loading only" + until, "You can stop to drop off or pick up passengers.")
             case .authorized:
                 let rule = segment.restrictions.first { $0.kind == .authorized && !$0.partOfBlock }
-                return ((rule?.title ?? "Authorized vehicles only") + until, nil)
+                let title = rule?.title ?? spot?.here.first { $0.windows.first?.kind == .authorized }?.title
+                return ((title ?? "Authorized vehicles only") + until, nil)
             case .timeLimit:  return ("Time limit is up", nil)
             case .meter:      return ("Paid parking" + until, nil)
             }
@@ -622,6 +690,66 @@ private struct VerdictRow: View {
         case .meter:      "meters"
         }
         return ("Free until \(when)", "Then \(then)")
+    }
+}
+
+/// What's right where you are: the hydrant or short zone this spot is in, and
+/// any close enough that the location could be off by that much. The block's
+/// own rules are the verdict's, above.
+private struct SpotSection: View {
+    let spot: CurbSpot
+    let calendar: CountdownCalendar
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("At your location", systemImage: "location.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+            ForEach(spot.here, id: \.self) { rule in
+                row(rule, where: "Right here", isHere: true)
+            }
+            ForEach(spot.nearby, id: \.self) { nearby in
+                row(nearby.rule, where: spot.whereText(nearby), isHere: false)
+            }
+            if spot.here.isEmpty && spot.nearby.isEmpty {
+                Text(spot.knowsHydrants ? "No hydrant or short zone within 40 feet that we know of."
+                                        : "No short zone within 40 feet that we know of.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            } else if spot.here.isEmpty {
+                Text("Location can be off by this much. Check the signs.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func row(_ rule: CurbStretchRule, where place: String, isHere: Bool) -> some View {
+        let countdown = rule.countdown(in: calendar)
+        let color = countdown?.kind.isCommercialOnly == true ? MeterState.Kind.commercialOnly.color
+                                                             : MoveUrgency(days: countdown?.days).color
+        return HStack(alignment: .top, spacing: 10) {
+            rule.icon
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(isHere ? .white : color)
+                .frame(width: 32, height: 32)
+                .background(isHere ? color : color.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rule.title)
+                    .font(.system(size: 15, weight: .semibold))
+                if let hours = rule.hoursText {
+                    Text(hours)
+                        .font(.system(size: 14, weight: .medium))
+                }
+                Text(place)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

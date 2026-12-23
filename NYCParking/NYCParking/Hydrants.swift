@@ -4,11 +4,14 @@ import MapKit
 /// side of one (NYC Traffic Rules § 4-08(e)(2)). Each hydrant in `hydrants.bin`
 /// (built by scripts/build_hydrants.py) goes to the curb of the nearest block
 /// face, and its 30 feet are drawn up close with the other anytime zones.
-/// Only drawn on the map: no countdown, parking verdict or block sheet reads it.
+/// The rules at one spot on the curb (`CurbSpot`) count them too; the whole
+/// block's countdown and verdict don't.
 final class HydrantZones: Sendable {
     /// One per hydrant on a block face we have: 30 feet of the block's curve,
     /// cut off at the ends of the block.
     let curves: [[CLLocationCoordinate2D]]
+    /// The same 30 feet, by block face, in meters along its curve.
+    let stretches: [String: [ClosedRange<Double>]]
 
     /// 15 feet.
     static let reachMeters = 4.572
@@ -19,7 +22,10 @@ final class HydrantZones: Sendable {
     /// isn't drawn across the street.
     static let maxOffsetMeters = 6.0
 
-    init(curves: [[CLLocationCoordinate2D]]) { self.curves = curves }
+    init(curves: [[CLLocationCoordinate2D]], stretches: [String: [ClosedRange<Double>]]) {
+        self.curves = curves
+        self.stretches = stretches
+    }
 
     /// The bundled hydrants on `index`'s block faces, or nil if the file is
     /// missing or none match.
@@ -45,18 +51,20 @@ final class HydrantZones: Sendable {
     convenience init(hydrants: [CLLocationCoordinate2D], on segments: [ParkingSegment]) {
         let grid = EdgeGrid(segments)
         var curves: [[CLLocationCoordinate2D]] = []
+        var stretches: [String: [ClosedRange<Double>]] = [:]
         curves.reserveCapacity(hydrants.count)
         for hydrant in hydrants {
-            if let curve = Self.zone(around: MKMapPoint(hydrant), grid: grid, segments: segments) {
-                curves.append(curve)
+            if let zone = Self.zone(around: MKMapPoint(hydrant), grid: grid) {
+                curves.append(zone.curve)
+                stretches[segments[zone.segment].id, default: []].append(zone.range)
             }
         }
-        self.init(curves: curves)
+        self.init(curves: curves, stretches: stretches)
     }
 
     /// The hydrant's 30 feet of the nearest curb, if one is close enough.
-    private static func zone(around p: MKMapPoint, grid: EdgeGrid,
-                             segments: [ParkingSegment]) -> [CLLocationCoordinate2D]? {
+    private static func zone(around p: MKMapPoint, grid: EdgeGrid)
+        -> (segment: Int, range: ClosedRange<Double>, curve: [CLLocationCoordinate2D])? {
         let perMeter = MKMapPointsPerMeterAtLatitude(p.coordinate.latitude)
         // The nearest edge of any block's curve.
         var best: (distance: Double, segment: Int, edge: Int)?
@@ -96,7 +104,7 @@ final class HydrantZones: Sendable {
             piece.append(pts[i])
         }
         piece.append(point(at: upper))
-        return piece.map(\.coordinate)
+        return (best.segment, lower...upper, piece.map(\.coordinate))
     }
 
     /// Distance from `p` to the edge from `a` to `b`, and where along the line
