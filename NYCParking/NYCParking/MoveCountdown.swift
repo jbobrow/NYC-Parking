@@ -144,6 +144,22 @@ struct CountdownCalendar: Sendable {
         days = (0...dayCount).compactMap(day)
         yesterday = day(-1)
     }
+
+    private init(minuteOfDay: Int, days: [Day], yesterday: Day?) {
+        self.minuteOfDay = minuteOfDay
+        self.days = days
+        self.yesterday = yesterday
+    }
+
+    /// The same days with no holidays among them: what the signs say, to
+    /// tell what a holiday sets aside.
+    var ignoringHolidays: CountdownCalendar {
+        let ordinary = { (d: Day) in
+            Day(weekday: d.weekday, isHoliday: false, metersOff: false, monthDay: d.monthDay)
+        }
+        return CountdownCalendar(minuteOfDay: minuteOfDay, days: days.map(ordinary),
+                                 yesterday: yesterday.map(ordinary))
+    }
 }
 
 /// When a car parked on a block right now next has to move (or pay the meter).
