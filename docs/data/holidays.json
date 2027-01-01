@@ -1,200 +1,5 @@
 [
  {
-  "date": "2026-01-01",
-  "name": "New Year\u2019s Day",
-  "meters": true
- },
- {
-  "date": "2026-01-06",
-  "name": "Three Kings' Day",
-  "meters": false
- },
- {
-  "date": "2026-01-19",
-  "name": "Martin Luther King Jr",
-  "meters": false
- },
- {
-  "date": "2026-02-12",
-  "name": "Lincoln\u2019s Birthday",
-  "meters": false
- },
- {
-  "date": "2026-02-16",
-  "name": "Lunar New Year\u2019s Eve",
-  "meters": false
- },
- {
-  "date": "2026-02-16",
-  "name": "Washington\u2019s Birthday (Presidents Day)",
-  "meters": false
- },
- {
-  "date": "2026-02-17",
-  "name": "Lunar New Year",
-  "meters": false
- },
- {
-  "date": "2026-02-18",
-  "name": "Losar (Tibetan New Year)",
-  "meters": false
- },
- {
-  "date": "2026-02-18",
-  "name": "Ash Wednesday",
-  "meters": false
- },
- {
-  "date": "2026-03-03",
-  "name": "Purim",
-  "meters": false
- },
- {
-  "date": "2026-03-20",
-  "name": "Idul-Fitr (Eid Al-Fitr)",
-  "meters": false
- },
- {
-  "date": "2026-04-02",
-  "name": "Passover",
-  "meters": false
- },
- {
-  "date": "2026-04-02",
-  "name": "Holy Thursday",
-  "meters": false
- },
- {
-  "date": "2026-04-03",
-  "name": "Good Friday",
-  "meters": false
- },
- {
-  "date": "2026-04-08",
-  "name": "the seventh and eighth days of Passover",
-  "meters": false
- },
- {
-  "date": "2026-04-09",
-  "name": "Orthodox Holy Thursday",
-  "meters": false
- },
- {
-  "date": "2026-04-10",
-  "name": "Orthodox Good Friday",
-  "meters": false
- },
- {
-  "date": "2026-05-14",
-  "name": "Solemnity of the Ascension",
-  "meters": false
- },
- {
-  "date": "2026-05-22",
-  "name": "Shavuoth",
-  "meters": false
- },
- {
-  "date": "2026-05-25",
-  "name": "Memorial Day",
-  "meters": true
- },
- {
-  "date": "2026-05-27",
-  "name": "Idul-Adha (Eid Al-Adha)",
-  "meters": false
- },
- {
-  "date": "2026-06-19",
-  "name": "Juneteenth",
-  "meters": false
- },
- {
-  "date": "2026-07-03",
-  "name": "Independence Day",
-  "meters": true
- },
- {
-  "date": "2026-07-23",
-  "name": "Tisha B'Av",
-  "meters": false
- },
- {
-  "date": "2026-08-15",
-  "name": "Feast of the Assumption",
-  "meters": false
- },
- {
-  "date": "2026-09-07",
-  "name": "Labor Day",
-  "meters": true
- },
- {
-  "date": "2026-09-12",
-  "name": "Rosh Hashanah",
-  "meters": false
- },
- {
-  "date": "2026-09-21",
-  "name": "Yom Kippur",
-  "meters": false
- },
- {
-  "date": "2026-09-26",
-  "name": "Succoth",
-  "meters": false
- },
- {
-  "date": "2026-10-03",
-  "name": "Shemini Atzereth",
-  "meters": false
- },
- {
-  "date": "2026-10-04",
-  "name": "Simchas Torah",
-  "meters": false
- },
- {
-  "date": "2026-10-12",
-  "name": "Columbus Day",
-  "meters": false
- },
- {
-  "date": "2026-11-01",
-  "name": "All Saints' Day",
-  "meters": false
- },
- {
-  "date": "2026-11-03",
-  "name": "Election Day",
-  "meters": false
- },
- {
-  "date": "2026-11-08",
-  "name": "Diwali",
-  "meters": false
- },
- {
-  "date": "2026-11-11",
-  "name": "Veterans Day",
-  "meters": false
- },
- {
-  "date": "2026-11-26",
-  "name": "Thanksgiving Day",
-  "meters": true
- },
- {
-  "date": "2026-12-08",
-  "name": "Immaculate Conception",
-  "meters": false
- },
- {
-  "date": "2026-12-25",
-  "name": "Christmas Day",
-  "meters": true
- },
- {
   "date": "2027-01-01",
   "name": "New Year\u2019s Day",
   "meters": true
@@ -245,6 +50,11 @@
   "meters": false
  },
  {
+  "date": "2027-03-10",
+  "name": "Idul-Fitr (Eid Al-Fitr)",
+  "meters": false
+ },
+ {
   "date": "2027-03-23",
   "name": "Purim",
   "meters": false
@@ -269,6 +79,11 @@
   "meters": false
  },
  {
+  "date": "2027-04-23",
+  "name": "Passover",
+  "meters": false
+ },
+ {
   "date": "2027-04-28",
   "name": "the seventh and eighth days of Passover",
   "meters": false
@@ -276,6 +91,11 @@
  {
   "date": "2027-04-29",
   "name": "Orthodox Holy Thursday",
+  "meters": false
+ },
+ {
+  "date": "2027-04-29",
+  "name": "the seventh and eighth days of Passover",
   "meters": false
  },
  {
@@ -294,6 +114,11 @@
   "meters": false
  },
  {
+  "date": "2027-05-17",
+  "name": "Idul-Adha (Eid Al-Adha)",
+  "meters": false
+ },
+ {
   "date": "2027-05-31",
   "name": "Memorial Day",
   "meters": true
@@ -304,12 +129,27 @@
   "meters": false
  },
  {
+  "date": "2027-06-12",
+  "name": "Shavuoth",
+  "meters": false
+ },
+ {
   "date": "2027-06-18",
   "name": "Juneteenth",
   "meters": false
  },
  {
+  "date": "2027-06-19",
+  "name": "Juneteenth",
+  "meters": false
+ },
+ {
   "date": "2027-07-04",
+  "name": "Independence Day",
+  "meters": true
+ },
+ {
+  "date": "2027-07-05",
   "name": "Independence Day",
   "meters": true
  },
@@ -334,12 +174,27 @@
   "meters": false
  },
  {
+  "date": "2027-10-03",
+  "name": "Rosh Hashanah",
+  "meters": false
+ },
+ {
   "date": "2027-10-11",
   "name": "Columbus Day",
   "meters": false
  },
  {
+  "date": "2027-10-11",
+  "name": "Yom Kippur",
+  "meters": false
+ },
+ {
   "date": "2027-10-16",
+  "name": "Succoth",
+  "meters": false
+ },
+ {
+  "date": "2027-10-17",
   "name": "Succoth",
   "meters": false
  },
@@ -385,6 +240,11 @@
  },
  {
   "date": "2027-12-24",
+  "name": "Christmas Day",
+  "meters": true
+ },
+ {
+  "date": "2027-12-25",
   "name": "Christmas Day",
   "meters": true
  },
