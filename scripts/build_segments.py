@@ -40,6 +40,7 @@ delete the directory to force a fresh download. No third-party packages needed.
 import argparse
 import datetime
 import difflib
+import heapq
 import json
 import math
 import os
@@ -67,6 +68,10 @@ CORNER_CLEARANCE_M = 2.0   # extra gap between the stripe end and the cross stre
 METER_SAMPLE_M = 15.0      # spacing of the points snapped along a metered curb
 PARTIAL_BLOCK_M = 40.0     # a no-standing rule signed once on a longer block covers part of it
 WHOLE_BLOCK_SHARE = 0.75   # a rule whose signs cover this much of the block counts for all of it
+STACK_RADIUS_M = 3.0       # signs this close together share a coordinate
+STACK_SPREAD_M = 30.0      # …which can't be right when their distances along the street differ this much
+ROUTE_CHECK_M = 30.0       # a sign's coordinates and its distance along the order agree within this
+ROUTE_OVERRUN_M = 30.0     # how far past the end of its order a sign's distance may run
 
 
 # ── Download ──────────────────────────────────────────────────────────────────
@@ -95,7 +100,8 @@ def fetch_signs(cache_dir):
     return fetch_paged(SIGNS_URL, {
         "$where": "upper(sign_description) LIKE '%NO PARKING%'",
         "$select": "order_number,borough,on_street,from_street,to_street,side_of_street,"
-                   "sign_description,sign_x_coord,sign_y_coord",
+                   "sign_description,sign_x_coord,sign_y_coord,distance_from_intersection,sign_code,"
+                   "arrow_direction",
     }, os.path.join(cache_dir, "signs.json"))
 
 
@@ -867,6 +873,266 @@ def compass_side(nx, ny):
     return "NESW"[int(((ang + 45) % 360) // 90)]
 
 
+# ── Placing signs by their distance along the order ───────────────────────────
+#
+# Every sign gives its distance, in feet, from the order's `from_street` along
+# `on_street` toward `to_street`, and the dataset's coordinates are worked out
+# from it (they agree within 5 m for the typical sign). But about one order in
+# fifteen has signs with no coordinates, or one point for all of them: Parkside
+# Av from Ocean Av to Park Circle has 18 signs over half a mile, all at one
+# corner, which put every rule on one block and left the others bare. Those
+# signs are placed from their distances instead.
+
+_DEAD_END_RE = re.compile(r"^(DEAD ?END|CUL DE SAC)")
+
+
+def _cross_similar(a, b):
+    """A cross street under a variant spelling (FRED/FREDERICK DOUGLASS, ADAM
+    C/CLAYTON POWELL). Numbered streets have to match exactly: E 126 ST is a
+    block from E 127 ST."""
+    if not a or not b or re.search(r"\d", a + b):
+        return 0.0
+    ratio = difflib.SequenceMatcher(None, a, b).ratio()
+    return ratio if ratio >= 0.75 else 0.0
+
+
+class StreetRoutes:
+    """The centerline as a graph of named streets, to find the stretch of
+    street an order covers."""
+
+    def __init__(self, cscl_raw):
+        self.pieces = {}                           # id → (points, length)
+        self.street_nodes = defaultdict(set)       # (boro, street) → nodes on it
+        self.node_names = defaultdict(set)         # node → streets meeting there
+        self.node_degree = Counter()               # node → pieces meeting there
+        self.links = defaultdict(lambda: defaultdict(list))   # (boro, street) → node → [(node, piece)]
+        for r in cscl_raw:
+            pts = []
+            for line in (r.get("the_geom") or {}).get("coordinates") or []:
+                for lon, lat in line:
+                    p = to_xy(lat, lon)
+                    if not pts or p != pts[-1]:
+                        pts.append(p)
+            if len(pts) < 2:
+                continue
+            pid = r["physicalid"]
+            self.pieces[pid] = (pts, polyline_length(pts))
+            a, b = self.node(pts[0]), self.node(pts[-1])
+            self.node_degree[a] += 1
+            self.node_degree[b] += 1
+            name = name_key(r.get("full_street_name"))
+            if not name:
+                continue
+            street = (r.get("boroughcode"), name)
+            self.street_nodes[street].update((a, b))
+            self.node_names[a].add(name)
+            self.node_names[b].add(name)
+            self.links[street][a].append((b, pid))
+            self.links[street][b].append((a, pid))
+
+    @staticmethod
+    def node(p):
+        return (round(p[0], 1), round(p[1], 1))
+
+    def _ends(self, boro, on, cross_raw):
+        """Nodes where `on` meets the cross street: by name, else by its
+        closest variant spelling. For "DEAD END", where the street stops with
+        nothing else there, or failing that, no other named street."""
+        nodes = self.street_nodes.get((boro, on), set())
+        if _DEAD_END_RE.match(" ".join((cross_raw or "").upper().split())):
+            links = self.links[(boro, on)]
+            ends = {n for n in nodes if len(links[n]) == 1}
+            return ({n for n in ends if self.node_degree[n] == 1}
+                    or {n for n in ends if not any(name != on and not name.startswith("UNNAMED")
+                                                   for name in self.node_names[n])})
+        cross = name_key(cross_raw)
+        if not cross or cross == on:
+            return set()
+        exact = nodes & self.street_nodes.get((boro, cross), set())
+        if exact:
+            return exact
+        names = sorted({name for n in nodes for name in self.node_names[n]} - {on})
+        best = max(names, key=lambda name: _cross_similar(cross, name), default=None)
+        if not best or not _cross_similar(cross, best):
+            return set()
+        return {n for n in nodes if best in self.node_names[n]}
+
+    def routes(self, borough, on_street, from_street, to_street):
+        """The ways an order can run along `on_street` from where it meets
+        `from_street` to where it meets `to_street`, each as [(piece, node
+        it's entered at), ...]. One, the shortest when the streets meet more
+        than once; two for a loop or crescent that meets the same cross street
+        at both ends, which could be signed either way round; none when the
+        street isn't in the centerline under that name, or an end isn't found.
+        """
+        boro = BORO_CODES.get((borough or "").strip().upper())
+        on = name_key(on_street)
+        links = self.links.get((boro, on))
+        if not links:
+            return []
+        if name_key(from_street) == name_key(to_street):
+            ends = sorted(self._ends(boro, on, from_street))
+            if len(ends) != 2:
+                return []
+            ways = [self._path(links, {ends[0]}, {ends[1]}), self._path(links, {ends[1]}, {ends[0]})]
+        else:
+            starts = self._ends(boro, on, from_street)
+            ways = [self._path(links, starts, self._ends(boro, on, to_street) - starts)]
+        return [way for way in ways if way]
+
+    def _path(self, links, starts, ends):
+        """The shortest way along a street from any of `starts` to any of
+        `ends` (Dijkstra, from every start at once), or None."""
+        if not starts or not ends:
+            return None
+        best = {n: 0.0 for n in starts}
+        came = {}
+        queue = [(0.0, n) for n in starts]
+        heapq.heapify(queue)
+        while queue:
+            d, n = heapq.heappop(queue)
+            if d > best.get(n, float("inf")):
+                continue
+            if n in ends:
+                path = []
+                while n in came:
+                    n, pid = came[n]
+                    path.append((pid, n))
+                return path[::-1]
+            for m, pid in links[n]:
+                dm = d + self.pieces[pid][1]
+                if dm < best.get(m, float("inf")):
+                    best[m] = dm
+                    came[m] = (n, pid)
+                    heapq.heappush(queue, (dm, m))
+        return None
+
+    def length(self, path):
+        return sum(self.pieces[pid][1] for pid, _ in path)
+
+    def polyline(self, path):
+        """A route's points, end to end."""
+        line = []
+        for pid, entered in path:
+            pts = self.pieces[pid][0]
+            if self.node(pts[0]) != entered:
+                pts = pts[::-1]
+            line.extend(pts if not line else pts[1:])
+        return line
+
+    def locate(self, path, d):
+        """(point, piece it's on) `d` metres along a route."""
+        run = 0.0
+        for i, (pid, entered) in enumerate(path):
+            pts, length = self.pieces[pid]
+            if run + length >= d or i == len(path) - 1:
+                if self.node(pts[0]) != entered:
+                    pts = pts[::-1]
+                return point_and_bearing_at(pts, min(max(d - run, 0.0), length))[0], pid
+            run += length
+
+    def point_at(self, path, d):
+        """The point `d` metres along a route."""
+        return self.locate(path, d)[0]
+
+
+def _sign_coords(sg):
+    """A sign's coordinates in metres (see `to_xy`), or None."""
+    try:
+        x_ft = float(sg.get("sign_x_coord") or 0)
+        y_ft = float(sg.get("sign_y_coord") or 0)
+    except ValueError:
+        return None
+    if not x_ft or not y_ft:
+        return None
+    return to_xy(*sp_to_latlon(x_ft, y_ft))
+
+
+def _sign_distance(sg):
+    """A sign's distance along its order in metres, or None."""
+    try:
+        return float(sg.get("distance_from_intersection")) * 0.3048
+    except (TypeError, ValueError):
+        return None
+
+
+def place_by_distance(sign_lists, routes, stats):
+    """Sets "_xy" (metres) and "_piece" (the centerline piece it's on) on each
+    sign to be placed by its distance along its order rather than by its
+    coordinates: signs with no coordinates, and "stacked" signs, three or more
+    sharing a point though their distances put them far apart.
+
+    The order's route has to be trusted first. Where the order has signs with
+    coordinates of their own, most of them have to sit where their distances
+    say. Where it has none, the distances have to fit within the route, and
+    the shared point has to be somewhere along it.
+    """
+    orders = defaultdict(list)
+    for signs in sign_lists:
+        for sg in signs:
+            orders[(sg.get("borough"), sg.get("order_number"))].append(sg)
+
+    for signs in orders.values():
+        xy = [_sign_coords(sg) for sg in signs]
+        dist = [_sign_distance(sg) for sg in signs]
+        stacked = set()
+        if len(signs) >= 3:
+            for i, p in enumerate(xy):
+                if p is None or dist[i] is None:
+                    continue
+                near = {round(dist[j]) for j, q in enumerate(xy)
+                        if q is not None and dist[j] is not None
+                        and math.hypot(p[0] - q[0], p[1] - q[1]) <= STACK_RADIUS_M}
+                if len(near) >= 3 and max(near) - min(near) >= STACK_SPREAD_M:
+                    stacked.add(i)
+        need = [i for i in range(len(signs)) if xy[i] is None or i in stacked]
+        if not need:
+            continue
+        stats["by_distance wanted"] += len(need)
+
+        first = signs[0]
+        ways = routes.routes(first.get("borough"), first.get("on_street"),
+                             first.get("from_street"), first.get("to_street"))
+        if not ways:
+            stats["by_distance no_route"] += len(need)
+            continue
+        known = [i for i in range(len(signs))
+                 if xy[i] is not None and i not in stacked and dist[i] is not None]
+        path = None
+        if known:
+            def agreeing(way):
+                length = routes.length(way)
+                points = [routes.point_at(way, min(dist[i], length)) for i in known]
+                return sum(math.hypot(xy[i][0] - x, xy[i][1] - y) <= ROUTE_CHECK_M
+                           for i, (x, y) in zip(known, points))
+            best = max(ways, key=agreeing)
+            if agreeing(best) * 2 >= len(known):
+                path = best
+        elif len(ways) == 1:
+            line = routes.polyline(ways[0])
+            furthest = max((dist[i] for i in need if dist[i] is not None), default=0.0)
+            if (furthest <= routes.length(ways[0]) + ROUTE_OVERRUN_M
+                    and all(project_on_polyline(xy[i][0], xy[i][1], line)[0] <= 2 * ROUTE_CHECK_M
+                            for i in stacked)):
+                path = ways[0]
+        if not path:
+            stats["by_distance route_untrusted"] += len(need)
+            continue
+        length = routes.length(path)
+        for i in need:
+            if dist[i] is None or dist[i] > length + ROUTE_OVERRUN_M:
+                stats["by_distance past_the_route"] += 1
+                continue
+            signs[i]["_xy"], signs[i]["_piece"] = routes.locate(path, min(dist[i], length))
+            stats["by_distance placed"] += 1
+
+
+def sign_position(sg):
+    """Where a sign stands, in metres: by its distance along its order when
+    its coordinates can't be used (`place_by_distance`), else its coordinates."""
+    return sg.get("_xy") or _sign_coords(sg)
+
+
 # ── Main build ────────────────────────────────────────────────────────────────
 
 def build(signs_raw, cscl_raw, meters_raw, standing_raw):
@@ -980,16 +1246,22 @@ def build(signs_raw, cscl_raw, meters_raw, standing_raw):
         c = display.get(key)
         return c.most_common(1)[0][0] if c else " ".join(fallback.upper().split())
 
-    def face_key(px, py, street, borough, side_label, stats, kind):
-        """(block id, "L"/"R") of the block face nearest a point, or None."""
+    def face_key(px, py, street, borough, side_label, stats, kind, piece=None):
+        """(block id, "L"/"R") of the block face nearest a point, or None.
+        `piece`: the centerline piece a sign placed by its distance is on
+        (`place_by_distance`), which a point at a corner can't tell from the
+        next block's."""
         want = name_key(street)
         boro = BORO_CODES.get((borough or "").strip().upper())
         gx, gy = int(px // CELL), int(py // CELL)
         cands = set()
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                cands.update(grid.get((gx + dx, gy + dy), ()))
+        if piece not in segs:       # no piece, or one that isn't a street to park on
+            piece = None
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    cands.update(grid.get((gx + dx, gy + dy), ()))
 
+        # Equally near pieces go by id, so every build reads the same.
         best_named, best_similar = None, None
         for pid in cands:
             s = segs[pid]
@@ -1000,13 +1272,17 @@ def build(signs_raw, cscl_raw, meters_raw, standing_raw):
                 continue
             item = (d, pid, side, direction)
             if want and s["name"] == want:
-                if best_named is None or d < best_named[0]:
+                if best_named is None or item[:2] < best_named[:2]:
                     best_named = item
             elif d <= SIMILAR_RADIUS_M and names_similar(want, s["name"]):
-                if best_similar is None or d < best_similar[0]:
+                if best_similar is None or item[:2] < best_similar[:2]:
                     best_similar = item
 
-        if best_named:
+        if piece:
+            d, _, side, direction = project_on_polyline(px, py, segs[piece]["pts"])
+            hit = (d, piece, side, direction)
+            stats[f"{kind} placed_by_distance"] += 1
+        elif best_named:
             hit = best_named
             stats[f"{kind} snapped_named"] += 1
         elif best_similar:
@@ -1042,22 +1318,21 @@ def build(signs_raw, cscl_raw, meters_raw, standing_raw):
                                  "n": 0, "meter": None, "meter_len": 0.0,
                                  "standing": defaultdict(list), "anytime": [], "poles": []})
     stats = Counter()
+    # Signs whose coordinates are missing, or shared by a whole order, go by
+    # their distance along the order instead.
+    place_by_distance([signs_raw, standing_raw], StreetRoutes(cscl_raw), stats)
     for sg in signs_raw:
         rule = parse_rule(sg.get("sign_description") or "")
         if not rule:
             stats["signs no_rule"] += 1
             continue
-        try:
-            x_ft = float(sg.get("sign_x_coord") or 0)
-            y_ft = float(sg.get("sign_y_coord") or 0)
-        except ValueError:
-            x_ft = y_ft = 0
-        if not x_ft or not y_ft:
+        position = sign_position(sg)
+        if not position:
             stats["signs no_coord"] += 1
             continue
-        px, py = to_xy(*sp_to_latlon(x_ft, y_ft))
+        px, py = position
         key = face_key(px, py, sg.get("on_street"), sg.get("borough"),
-                       sg.get("side_of_street"), stats, "signs")
+                       sg.get("side_of_street"), stats, "signs", sg.get("_piece"))
         if not key:
             continue
         f = faces[key]
@@ -1079,17 +1354,13 @@ def build(signs_raw, cscl_raw, meters_raw, standing_raw):
         if not parsed:
             stats["standing unread"] += 1
             continue
-        try:
-            x_ft = float(sg.get("sign_x_coord") or 0)
-            y_ft = float(sg.get("sign_y_coord") or 0)
-        except ValueError:
-            x_ft = y_ft = 0
-        if not x_ft or not y_ft:
+        position = sign_position(sg)
+        if not position:
             stats["standing no_coord"] += 1
             continue
-        px, py = to_xy(*sp_to_latlon(x_ft, y_ft))
+        px, py = position
         key = face_key(px, py, sg.get("on_street"), sg.get("borough"),
-                       sg.get("side_of_street"), stats, "standing")
+                       sg.get("side_of_street"), stats, "standing", sg.get("_piece"))
         if not key:
             continue
         pts = blocks[key[0]]["pts"]
@@ -1155,10 +1426,11 @@ def build(signs_raw, cscl_raw, meters_raw, standing_raw):
             if not others:
                 return 0.0, ""
             widths = [segs[o]["width_m"] for o in others]
+            # The widest cross street names the corner; by name, then id, between equals.
             cross = sorted({o for o in others
                             if segs[o]["name"] and segs[o]["name"] != s["name"]
                             and not segs[o]["name"].startswith("UNNAMED")},
-                           key=lambda o: -segs[o]["width_m"])
+                           key=lambda o: (-segs[o]["width_m"], segs[o]["name"], o))
             name = display_name(segs[cross[0]]["name"], segs[cross[0]]["label"]) if cross else ""
             return max(widths) / 2 + CORNER_CLEARANCE_M, name
 
@@ -1231,19 +1503,26 @@ def sign_reach(desc, arrow_direction, pts, along):
     return 1 if dot > 0.3 else -1 if dot < -0.3 else None
 
 
-def sign_coverage(signs, block_len):
+def sign_coverage(signs, block_len, zones=()):
     """[(start, end), ...] along the block that a rule's signs cover, or None
     when a sign's direction is unknown. Each runs from the sign the way its
-    arrow points, to the rule's next sign or the end of the block."""
+    arrow points, to the rule's next sign or the end of the block, and no
+    further than the next no-standing-anytime zone (`zones`: [(start, end),
+    ...]): a rule that carries on past one is signed again on its far side.
+    Ocean Av by Prospect Park has one "No Standing 10AM-10PM All Days" sign,
+    pointing at 110 feet of curb that end at a hydrant's zone; read to the end
+    of the block, it closed a third of a mile to parking."""
     if any(reach is None for _, reach in signs):
         return None
     signs = sorted(signs)
     spans = []
     for i, (at, reach) in enumerate(signs):
         if reach >= 0:
-            spans.append((at, next((p for p, _ in signs[i + 1:] if p > at + 1), block_len)))
+            end = next((p for p, _ in signs[i + 1:] if p > at + 1), block_len)
+            spans.append((at, min([end] + [za for za, _ in zones if at + 1 < za < end])))
         if reach <= 0:
-            spans.append((max((p for p, _ in signs[:i] if p < at - 1), default=0.0), at))
+            start = max((p for p, _ in signs[:i] if p < at - 1), default=0.0)
+            spans.append((max([start] + [zb for _, zb in zones if start < zb < at - 1]), at))
     merged = []
     for a, b in sorted(spans):
         if merged and a <= merged[-1][1] + 1:
@@ -1314,6 +1593,7 @@ def restrictions(standing, anytime, poles, block_len, to_curb, metered=False):
     they're left out.
     """
     always = sign_coverage(anytime, block_len) or []
+    zones = zone_coverage(anytime, poles, block_len) or []
     out = []
     for rule, signs in sorted(standing.items()):
         kind, windows, school, extras = json.loads(rule)
@@ -1325,7 +1605,7 @@ def restrictions(standing, anytime, poles, block_len, to_curb, metered=False):
             partial = (spans is None or _union_length(spans) < WHOLE_BLOCK_SHARE * block_len
                        or len({round(at) for at, _ in signs}) < 2 and block_len > PARTIAL_BLOCK_M)
         else:
-            spans = sign_coverage(signs, block_len)
+            spans = sign_coverage(signs, block_len, zones)
             if block_len <= PARTIAL_BLOCK_M:
                 partial = False
             elif spans is None:

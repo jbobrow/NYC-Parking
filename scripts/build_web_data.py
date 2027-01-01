@@ -44,11 +44,67 @@ import urllib.request
 ICS_URL = "https://www.nyc.gov/html/dot/downloads/misc/{year}-alternate-side.ics"
 
 
+def event_days(start, end=None, end_time=None, duration=None):
+    """Every day an event covers, as "YYYY-MM-DD", from DTSTART and DTEND's
+    dates ("20271224", "20271226"), or its DURATION in days.
+
+    DOT lists a holiday of two or three days (Passover, Eid, Christmas Day
+    with the Friday it's observed) as one event running to DTEND, so reading
+    only DTSTART lost the later days: nine of 2027's 49. An all-day event's
+    DTEND is the day after its last; one with a time of day (`end_time`,
+    "T235900") ends on its own day.
+    """
+    day = datetime.date(int(start[:4]), int(start[4:6]), int(start[6:8]))
+    last = day
+    if end:
+        last = datetime.date(int(end[:4]), int(end[4:6]), int(end[6:8]))
+        if not end_time or end_time == "T000000":
+            last -= datetime.timedelta(days=1)
+    elif duration:
+        last = day + datetime.timedelta(days=duration - 1)
+    days = [day]
+    # No holiday runs a week; more than that is a calendar gone wrong.
+    while days[-1] < last and len(days) < 7:
+        days.append(days[-1] + datetime.timedelta(days=1))
+    return [d.isoformat() for d in days]
+
+
+def parse_holidays(text, year):
+    """[{"date", "name", "meters"?}, ...] for the days of `year` in the text
+    of one of DOT's .ics calendars, one entry for each day of each event."""
+    text = re.sub(r"\r?\n[ \t]", "", text)   # unfold continuation lines
+    holidays = []
+    for event in text.split("BEGIN:VEVENT")[1:]:
+        start = re.search(r"^DTSTART[^:]*:(\d{8})", event, re.M)
+        end = re.search(r"^DTEND[^:]*:(\d{8})(T\d{6})?", event, re.M)
+        duration = re.search(r"^DURATION[^:]*:P(\d+)D", event, re.M)
+        desc = re.search(r"^DESCRIPTION[^:]*:(.*)$", event, re.M)
+        desc = desc.group(1).replace("\\,", ",") if desc else ""
+        name = re.search(r"suspended for (.*?)(?:\.|$)", desc, re.I)
+        # In case DESCRIPTION's wording changes, as the app does.
+        name = name or re.search(r"^SUMMARY[^:]*:\s*(\S.*?)\s*$", event, re.M)
+        if not start or not name:
+            continue
+        for date in event_days(start.group(1), *(end.groups() if end else (None, None)),
+                               duration=int(duration.group(1)) if duration else None):
+            if not date.startswith(str(year)):
+                continue
+            holiday = {"date": date, "name": name.group(1).strip().replace("\\,", ",")}
+            if re.search(r"meters will not be in effect", desc, re.I):
+                holiday["meters"] = True
+            elif re.search(r"meters will be in effect", desc, re.I):
+                holiday["meters"] = False
+            holidays.append(holiday)
+    return holidays
+
+
 def fetch_holidays(existing=()):
     """[{"date": "2026-10-03", "name": "Shemini Atzereth", "meters": false}, ...]
-    for this year and next. "meters" is whether parking meters are suspended
-    too. A year that can't be fetched (next year, until DOT publishes it) keeps
-    its entries from `existing`, so a failed fetch never drops a calendar."""
+    for this year and next, a day to an entry. "meters" is whether parking
+    meters are suspended too. A year that can't be fetched (next year, until
+    DOT publishes it) keeps its entries from `existing`, so a failed fetch
+    never drops a calendar; so does a year that comes back with fewer days
+    than it had, since DOT adds days to a calendar and doesn't take them away."""
     year = datetime.date.today().year
     by_year = {}
     for h in existing:
@@ -62,26 +118,16 @@ def fetch_holidays(existing=()):
                 text = r.read().decode("utf-8", "replace")
         except (urllib.error.URLError, TimeoutError):
             continue   # next year's calendar may not be published yet
-        text = re.sub(r"\r?\n[ \t]", "", text)   # unfold continuation lines
-        holidays = []
-        for event in text.split("BEGIN:VEVENT")[1:]:
-            start = re.search(r"^DTSTART[^:]*:(\d{8})", event, re.M)
-            desc = re.search(r"^DESCRIPTION[^:]*:(.*)$", event, re.M)
-            desc = desc.group(1).replace("\\,", ",") if desc else ""
-            name = re.search(r"suspended for (.*?)(?:\.|$)", desc, re.I)
-            if start and name and start.group(1).startswith(str(y)):
-                d = start.group(1)
-                holiday = {"date": f"{d[:4]}-{d[4:6]}-{d[6:]}", "name": name.group(1).strip()}
-                if re.search(r"meters will not be in effect", desc, re.I):
-                    holiday["meters"] = True
-                elif re.search(r"meters will be in effect", desc, re.I):
-                    holiday["meters"] = False
-                holidays.append(holiday)
-        # DOT lists 30-some days a year; fewer means an error page, not the calendar.
-        if len(holidays) >= 10:
-            by_year[y] = holidays
+        holidays = parse_holidays(text, y)
+        days = len({h["date"] for h in holidays})
+        had = len({h["date"] for h in by_year.get(y, ())})
+        # DOT lists 30-some holidays a year; fewer means an error page, not the calendar.
+        if days < 10:
+            print(f"{ICS_URL.format(year=y)}: {days} days, kept the old list")
+        elif days < had:
+            print(f"{ICS_URL.format(year=y)}: {days} days where there were {had}, kept the old list")
         else:
-            print(f"{ICS_URL.format(year=y)}: {len(holidays)} holidays, kept the old list")
+            by_year[y] = holidays
     return sorted((h for hs in by_year.values() for h in hs), key=lambda h: h["date"])
 
 

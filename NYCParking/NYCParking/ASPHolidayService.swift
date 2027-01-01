@@ -168,6 +168,8 @@ final class ASPHolidayService: ObservableObject {
         var results: [NamedHoliday] = []
         var inEvent = false
         var startStr: String?
+        var endStr: String?
+        var durationDays: Int?
         var descriptionName: String?
         var summaryName: String?
         var metersSuspended: Bool?
@@ -177,15 +179,23 @@ final class ASPHolidayService: ObservableObject {
             // "NAME;PARAM=…:value" → value
             let value = line.firstIndex(of: ":").map { String(line[line.index(after: $0)...]) } ?? ""
             if line == "BEGIN:VEVENT" {
-                inEvent = true; startStr = nil; descriptionName = nil; summaryName = nil; metersSuspended = nil
+                inEvent = true; startStr = nil; endStr = nil; durationDays = nil
+                descriptionName = nil; summaryName = nil; metersSuspended = nil
             } else if line == "END:VEVENT" {
-                if let s = startStr, let name = descriptionName ?? summaryName, let date = parseDate(s) {
-                    results.append(NamedHoliday(name: name, date: date, metersSuspended: metersSuspended))
+                if let s = startStr, let name = descriptionName ?? summaryName {
+                    for date in eventDays(start: s, end: endStr, duration: durationDays) {
+                        results.append(NamedHoliday(name: name, date: date, metersSuspended: metersSuspended))
+                    }
                 }
                 inEvent = false
             } else if inEvent {
                 if line.hasPrefix("DTSTART") {
                     startStr = value
+                } else if line.hasPrefix("DTEND") {
+                    endStr = value
+                } else if line.hasPrefix("DURATION") {
+                    // "P2D": the other way a calendar says how long an event runs.
+                    durationDays = Int(value.dropFirst().prefix { $0.isNumber })
                 } else if line.hasPrefix("DESCRIPTION") {
                     // Holiday name lives in DESCRIPTION, e.g.
                     // "Alternate Side Parking suspended for Memorial Day. Parking meters..."
@@ -219,7 +229,32 @@ final class ASPHolidayService: ObservableObject {
         return String(afterFor)
     }
 
-    /// Parses YYYYMMDD from any DTSTART value (date-only or datetime).
+    /// Every day an event covers. A holiday of two or three days (Passover,
+    /// Eid, Christmas Day with the Friday it's observed) is one event running
+    /// to DTEND, so reading only DTSTART lost the later days: nine of 2027's
+    /// 49. An all-day event's DTEND is the day after its last; one with a
+    /// time of day ends on its own day. `duration`: its days, when the
+    /// calendar gives that in place of an end.
+    private func eventDays(start: String, end: String?, duration: Int?) -> [Date] {
+        guard let first = parseDate(start) else { return [] }
+        let cal = Calendar.newYork
+        var last = first
+        if let end, let ended = parseDate(end) {
+            let endsThatDay = end.contains("T") && !end.contains("T000000")
+            last = endsThatDay ? ended : cal.date(byAdding: .day, value: -1, to: ended) ?? first
+        } else if let duration, duration > 1 {
+            last = cal.date(byAdding: .day, value: duration - 1, to: first) ?? first
+        }
+        var days = [first]
+        // No holiday runs a week; more than that is a calendar gone wrong.
+        while days.count < 7, let next = cal.date(byAdding: .day, value: 1, to: days[days.count - 1]),
+              next <= last {
+            days.append(next)
+        }
+        return days
+    }
+
+    /// Parses YYYYMMDD from any DTSTART or DTEND value (date-only or datetime).
     private func parseDate(_ str: String) -> Date? {
         let datePart = String(str.prefix(8))
         guard datePart.count == 8 else { return nil }

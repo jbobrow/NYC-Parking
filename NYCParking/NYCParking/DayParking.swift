@@ -214,6 +214,30 @@ extension ParkingSegment {
     }
 }
 
+extension ParkingSegment {
+    /// The rule a holiday sets aside for a stay: it would rule the stay out
+    /// (or, the meter, make it paid) on ordinary days, as its sign says, but
+    /// doesn't on these. Nil when the holiday changes nothing, or the car
+    /// can't stay all the same.
+    func suspendedByHoliday(minutes: Int, in cal: CountdownCalendar,
+                            windows: [CurbWindow]? = nil) -> CurbWindow.Kind? {
+        guard cal.days.contains(where: { $0.isHoliday || $0.metersOff }),
+              let verdict = dayParkingVerdict(minutes: minutes, in: cal, windows: windows),
+              let usual = dayParkingVerdict(minutes: minutes, in: cal.ignoringHolidays, windows: windows)
+        else { return nil }
+        if case .noParking = verdict { return nil }
+        switch usual {
+        case .noParking(.rule(let kind), _, _, _): return kind
+        case .noParking(.timeLimit, _, _, _):      return .timeLimit
+        case .paid:
+            if case .free = verdict { return .meter }
+            return nil
+        case .free:
+            return nil
+        }
+    }
+}
+
 /// Verdicts for every block face for one stay. Immutable, so the map can
 /// compare snapshots by identity and only redraw when one actually changes.
 final class DayParkingSnapshot: @unchecked Sendable {

@@ -311,6 +311,36 @@ extension Array where Element == CurbWindow {
     func restrictionInEffect(in cal: CountdownCalendar) -> MoveCountdown? {
         MoveCountdown.next(for: self, in: cal).flatMap { $0.isUnderway && $0.kind != .meter ? $0 : nil }
     }
+
+    /// The rule a holiday sets aside right now: in effect at this hour on an
+    /// ordinary day, as its sign says, but not today. Nil when today isn't a
+    /// holiday, or a rule as strict is in effect all the same.
+    func suspendedByHoliday(in cal: CountdownCalendar) -> CurbWindow.Kind? {
+        guard let today = cal.days.first, today.isHoliday || today.metersOff,
+              let usual = MoveCountdown.next(for: self, in: cal.ignoringHolidays), usual.isUnderway
+        else { return nil }
+        if let now = MoveCountdown.next(for: self, in: cal), now.isUnderway,
+           now.kind.strictness >= usual.kind.strictness { return nil }
+        return usual.kind
+    }
+}
+
+extension CurbWindow.Kind {
+    /// What a holiday does to the rule, after the holiday's name or
+    /// "Holiday ·": "No Parking is off", "no street cleaning".
+    var holidayOffText: String {
+        switch self {
+        case .cleaning:   return "no street cleaning"
+        case .noParking:  return "No Parking is off"
+        case .noStanding: return "No Standing is off"
+        case .noStopping: return "No Stopping is off"
+        case .commercial: return "truck hours are off"
+        case .loading:    return "truck loading is off"
+        case .authorized: return "permit rule is off"
+        case .timeLimit:  return "no time limit"
+        case .meter:      return "meters are off"
+        }
+    }
 }
 
 extension MoveCountdown {

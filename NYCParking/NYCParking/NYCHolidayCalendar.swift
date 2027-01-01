@@ -24,12 +24,21 @@ struct NamedHoliday: Identifiable {
     ]
 }
 
+extension Array where Element == NamedHoliday {
+    /// The holiday on `date`'s day, a major legal holiday first: its rules
+    /// take in everything a lesser one's do.
+    func holiday(on date: Date, calendar: Calendar = .newYork) -> NamedHoliday? {
+        let onDay = filter { calendar.isDate($0.date, inSameDayAs: date) }
+        return onDay.first(where: \.metersSuspended) ?? onDay.first
+    }
+}
+
 /// Returns whether a date falls on an NYC alternate-side parking holiday.
 ///
-/// Covers US federal holidays + NYC-specific fixed and algorithmic days.
-/// Religious holidays with lunar-calendar dates (Eid, Rosh Hashanah, Yom Kippur,
-/// Diwali, Hanukkah, Lunar New Year) are not included here and would require a
-/// lookup table.
+/// Covers US federal holidays + NYC-specific fixed and algorithmic days, as
+/// DOT's calendars list them. Religious holidays with lunar-calendar dates
+/// (Eid, Passover, Rosh Hashanah, Yom Kippur, Diwali, Lunar New Year) are not
+/// included here and would require a lookup table.
 enum NYCHolidayCalendar {
 
     static func isHoliday(_ date: Date, calendar: Calendar = .newYork) -> Bool {
@@ -62,11 +71,12 @@ enum NYCHolidayCalendar {
             holidays.append(NamedHoliday(name: name, date: d, isEstimated: true))
         }
 
-        // Fixed-date holidays — shift to Monday if Sunday, Friday if Saturday
+        // Fixed-date legal holidays. On a weekend DOT lists the day itself
+        // and the weekday it's observed (Friday for a Saturday, Monday for a
+        // Sunday): July 4 and 5, 2027; December 24 and 25.
         let fixed: [(String, Int, Int)] = [
             ("New Year's Day",       1,  1),
             ("Lincoln's Birthday",   2,  12),
-            ("Washington's Birthday", 2, 22),
             ("Juneteenth",           6,  19),
             ("Independence Day",     7,  4),
             ("Veterans Day",         11, 11),
@@ -74,8 +84,26 @@ enum NYCHolidayCalendar {
         ]
         for (name, month, day) in fixed {
             if let d = makeDate(year: year, month: month, day: day, cal: calendar) {
-                add(name, observed(d, calendar: calendar))
+                add(name, d)
+                let o = observed(d, calendar: calendar)
+                if o != d, calendar.component(.year, from: o) == year { add(name, o) }
             }
+        }
+        // Next New Year's Day on a Saturday is observed this December 31.
+        if let next = makeDate(year: year + 1, month: 1, day: 1, cal: calendar),
+           calendar.component(.weekday, from: next) == 7 {
+            add("New Year's Day", calendar.date(byAdding: .day, value: -1, to: next))
+        }
+
+        // Religious holidays on the same date every year.
+        let religious: [(String, Int, Int)] = [
+            ("Three Kings' Day",        1,  6),
+            ("Feast of the Assumption", 8,  15),
+            ("All Saints' Day",         11, 1),
+            ("Immaculate Conception",   12, 8),
+        ]
+        for (name, month, day) in religious {
+            add(name, makeDate(year: year, month: month, day: day, cal: calendar))
         }
 
         // Nth-weekday holidays
@@ -97,6 +125,7 @@ enum NYCHolidayCalendar {
             add("Ash Wednesday", calendar.date(byAdding: .day, value: -46, to: easter))
             add("Holy Thursday", calendar.date(byAdding: .day, value: -3,  to: easter))
             add("Good Friday",   calendar.date(byAdding: .day, value: -2,  to: easter))
+            add("Solemnity of the Ascension", calendar.date(byAdding: .day, value: 39, to: easter))
         }
 
         return holidays

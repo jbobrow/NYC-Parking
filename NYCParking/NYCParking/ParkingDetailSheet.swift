@@ -553,7 +553,10 @@ private struct VerdictRow: View {
                 detail: (trip.start == nil ? "" : "From \(trip.startText) · ") + verdict.sentence,
                 partOfBlock: canPark ? segment.partOfBlockRule(in: tripCal,
                                                                before: tripCal.minuteOfDay + trip.minutes,
-                                                               unlocatedOnly: spot != nil) : nil)
+                                                               unlocatedOnly: spot != nil) : nil,
+                holiday: holidayNote(segment.suspendedByHoliday(minutes: trip.minutes, in: tripCal,
+                                                                windows: spot?.moveWindows),
+                                     on: trip.startDate))
         } else {
             nowRow
         }
@@ -572,10 +575,22 @@ private struct VerdictRow: View {
         }
     }
 
+    /// "New Year's Day · No Parking is off": the rule a holiday sets aside,
+    /// so a verdict of free beside a weekday sign doesn't look like a mistake.
+    private func holidayNote(_ off: CurbWindow.Kind?, on date: Date) -> String? {
+        guard let off else { return nil }
+        let text = off.holidayOffText
+        let what: String = text.prefix(1).uppercased() + text.dropFirst()
+        let name = holidays.holiday(on: date)?.name ?? "Holiday"
+        return "\(name) · \(what)"
+    }
+
     /// `partOfBlock`: a rule on part of the block that the title doesn't count,
-    /// in its own color so it isn't missed.
+    /// in its own color so it isn't missed. `holiday`: what the holiday sets
+    /// aside here.
     private func row(color: Color, title: String, detail: String?,
-                     partOfBlock: (rule: CurbRestriction, when: MoveCountdown)? = nil) -> some View {
+                     partOfBlock: (rule: CurbRestriction, when: MoveCountdown)? = nil,
+                     holiday: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle()
                 .fill(color)
@@ -585,6 +600,11 @@ private struct VerdictRow: View {
                     .font(.system(size: 17, weight: .semibold))
                 if let detail {
                     Text(detail)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                }
+                if let holiday {
+                    Label(holiday, systemImage: "calendar.badge.checkmark")
                         .font(.system(size: 15))
                         .foregroundStyle(.secondary)
                 }
@@ -609,7 +629,8 @@ private struct VerdictRow: View {
         let deadline = countdown.map { $0.days * 24 * 60 + $0.startMinutes } ?? 8 * 24 * 60
         return row(color: dotColor(countdown), title: title, detail: detail,
                    partOfBlock: cantPark ? nil : segment.partOfBlockRule(in: cal, before: deadline,
-                                                                          unlocatedOnly: spot != nil))
+                                                                          unlocatedOnly: spot != nil),
+                   holiday: holidayNote(moveWindows.suspendedByHoliday(in: cal), on: AppClock.now))
     }
 
     /// "Truck loading at the Greenwich Street end until 7 PM", "No standing on

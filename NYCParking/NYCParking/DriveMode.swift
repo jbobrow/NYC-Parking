@@ -532,6 +532,19 @@ struct DriveHUD: View {
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(.secondary)
                 }
+                if let holidayText {
+                    // As the map's holiday banner has it.
+                    Label {
+                        Text(holidayText)
+                    } icon: {
+                        Image(systemName: "calendar.badge.checkmark")
+                            .foregroundStyle(MoveUrgency(days: MoveUrgency.maxLevel).color)
+                    }
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                }
             } else if isOutsideCoverage {
                 Text("Parking rules cover the five boroughs")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
@@ -549,6 +562,20 @@ struct DriveHUD: View {
         .padding(.horizontal, 16)
         .modifier(GlassRoundedBackground())
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension DriveHUD {
+    /// Why the cards read as they do on a holiday: "New Year's Day · holiday
+    /// rules today" on a major legal holiday, when meters and the signs that
+    /// don't run all week are off; "Purim · no street cleaning today" on the
+    /// others. For the day a planned stay starts, in the day parking view.
+    fileprivate var holidayText: String? {
+        let planned = mode == .dayParking ? trip.start : nil
+        guard let holiday = holidays.holiday(on: planned ?? AppClock.now) else { return nil }
+        let isToday = planned.map { Calendar.newYork.isDate($0, inSameDayAs: AppClock.now) } ?? true
+        let what = holiday.metersSuspended ? "holiday rules" : "no street cleaning"
+        return "\(holiday.name) · \(what)\(isToday ? " today" : "")"
     }
 }
 
@@ -696,7 +723,14 @@ private struct SideCard: View {
                                      : Content(title: "NO RULES", detail: "No posted rules", fill: nil)
         }
         switch mode {
-        case .countdown:  return countdownContent(segment)
+        case .countdown:
+            // A weekday sign that's off for the holiday: say so, or a card
+            // reading free beside a No Parking sign looks like a mistake.
+            var card = countdownContent(segment)
+            if card.more == nil, let off = segment.moveWindows.suspendedByHoliday(in: calendar) {
+                card.more = "Holiday · \(off.holidayOffText)"
+            }
+            return card
         case .dayParking: return dayParkingContent(segment)
         case .days:       return daysContent(segment)
         }
@@ -709,13 +743,18 @@ private struct SideCard: View {
         }
         let kind = verdict.kind
         let pill = DayParkingPill(meter: segment.meter, verdict: verdict)
+        // The sign that's off for the holiday, ahead of what comes after.
+        let holiday = segment.suspendedByHoliday(minutes: trip.minutes, in: tripCalendar)
+            .map { "Holiday · \($0.holidayOffText)" }
         switch verdict {
         case .free(let until):
             return Content(title: "FREE", detail: "For \(trip.durationText)",
-                           more: until.map { "Until \($0.text)" }, fill: kind.color, textColor: kind.textColor)
+                           more: holiday ?? until.map { "Until \($0.text)" },
+                           fill: kind.color, textColor: kind.textColor)
         case .paid:
             return Content(title: "PAID", detail: pill.title == "PAID" ? "Pay the meter" : pill.title,
-                           more: pill.detail.map(Self.capitalized), fill: kind.color, textColor: kind.textColor)
+                           more: holiday ?? pill.detail.map(Self.capitalized),
+                           fill: kind.color, textColor: kind.textColor)
         case .noParking:
             return Content(title: pill.title, detail: verdict.sentence, fill: kind.color, textColor: kind.textColor)
         }
@@ -734,7 +773,10 @@ private struct SideCard: View {
             if !hours.contains(range) { hours.append(range) }
         }
         let next = MoveCountdown.next(for: cleaning, in: calendar)
-        let more = next.map { c in
+        // A cleaning day that's a holiday: today's is off.
+        let offToday = calendar.days.first?.isHoliday == true
+            && MoveCountdown.next(for: cleaning, in: calendar.ignoringHolidays)?.days == 0
+        let more = offToday ? "Holiday · none today" : next.map { c in
             c.isUnderway ? "Cleaning now" + (c.endMinutes.map { " until \(ParkingTime.format(minutes: $0 % (24 * 60)))" } ?? "")
                          : "Next " + (c.days == 0 ? "today" : c.days == 1 ? "tomorrow" : c.weekday.short.capitalized)
         }
